@@ -17,6 +17,17 @@ public static class ModPriorityOrder
         return checked(zeroBasedIndex + LowestDisplayPriority);
     }
 
+    public static bool TryParsePosition(string? text, int count, out int position)
+    {
+        position = -1;
+        if (!int.TryParse(text?.Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var priority) ||
+            priority < LowestDisplayPriority || priority > count)
+            return false;
+        position = priority - LowestDisplayPriority;
+        return true;
+    }
+
     public static bool IsHigherPriority(int candidateIndex, int otherIndex)
     {
         if (candidateIndex < LowestProfileIndex) throw new ArgumentOutOfRangeException(nameof(candidateIndex));

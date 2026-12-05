@@ -26,6 +26,15 @@ public sealed class ProfileEditorSession
     public bool MoveBefore(IReadOnlyCollection<string> selectedEntryIds, string targetEntryId) => Move(selectedEntryIds, targetEntryId, true, "Move selection before target");
     public bool MoveAfter(IReadOnlyCollection<string> selectedEntryIds, string targetEntryId) => Move(selectedEntryIds, targetEntryId, false, "Move selection after target");
 
+    public bool MoveToPosition(string entryId, int position)
+    {
+        if (position < 0 || position >= Current.Mods.Count) return false;
+        var selected = SelectInProfileOrder([entryId]);
+        if (selected.Count == 0) return false;
+        var remaining = Current.Mods.Where(x => x.EntryId != entryId).ToList();
+        return Insert(remaining, selected, position, "Move entry to priority", [entryId]);
+    }
+
     public bool MoveToTop(IReadOnlyCollection<string> selectedEntryIds) => MoveToBoundary(selectedEntryIds, true);
     public bool MoveToBottom(IReadOnlyCollection<string> selectedEntryIds) => MoveToBoundary(selectedEntryIds, false);
 
@@ -37,8 +46,7 @@ public sealed class ProfileEditorSession
         if (first <= 0) return false;
         var remaining = Current.Mods.Where(x => !selectedEntryIds.Contains(x.EntryId, StringComparer.Ordinal)).ToList();
         var insertion = Math.Max(0, first - 1);
-        remaining.InsertRange(insertion, selected);
-        return Commit("Move selection up", remaining, selectedEntryIds);
+        return Insert(remaining, selected, insertion, "Move selection up", selectedEntryIds);
     }
 
     public bool MoveDown(IReadOnlyCollection<string> selectedEntryIds)
@@ -49,8 +57,7 @@ public sealed class ProfileEditorSession
         if (last >= Current.Mods.Count - 1) return false;
         var remaining = Current.Mods.Where(x => !selectedEntryIds.Contains(x.EntryId, StringComparer.Ordinal)).ToList();
         var insertion = Math.Min(remaining.Count, Current.Mods.IndexOf(selected[0]) + 1);
-        remaining.InsertRange(insertion, selected);
-        return Commit("Move selection down", remaining, selectedEntryIds);
+        return Insert(remaining, selected, insertion, "Move selection down", selectedEntryIds);
     }
 
     public bool SetEnabled(IReadOnlyCollection<string> entryIds, bool enabled, string description = "Change enabled state") =>
@@ -200,8 +207,7 @@ public sealed class ProfileEditorSession
         var remaining = Current.Mods.Where(x => !selectedEntryIds.Contains(x.EntryId, StringComparer.Ordinal)).ToList();
         var target = remaining.FindIndex(x => x.EntryId == targetEntryId);
         if (target < 0) return false;
-        remaining.InsertRange(before ? target : target + 1, selected);
-        return Commit(description, remaining, selectedEntryIds);
+        return Insert(remaining, selected, before ? target : target + 1, description, selectedEntryIds);
     }
 
     private bool MoveToBoundary(IReadOnlyCollection<string> selectedEntryIds, bool top)
@@ -209,8 +215,15 @@ public sealed class ProfileEditorSession
         var selected = SelectInProfileOrder(selectedEntryIds);
         if (selected.Count == 0) return false;
         var remaining = Current.Mods.Where(x => !selectedEntryIds.Contains(x.EntryId, StringComparer.Ordinal)).ToList();
-        if (top) remaining.InsertRange(0, selected); else remaining.AddRange(selected);
-        return Commit(top ? "Move selection to top" : "Move selection to bottom", remaining, selectedEntryIds);
+        return Insert(remaining, selected, top ? 0 : remaining.Count,
+            top ? "Move selection to top" : "Move selection to bottom", selectedEntryIds);
+    }
+
+    private bool Insert(List<ManagerProfileEntry> remaining, IReadOnlyList<ManagerProfileEntry> selected,
+        int position, string description, IReadOnlyCollection<string> selection)
+    {
+        remaining.InsertRange(position, selected);
+        return Commit(description, remaining, selection);
     }
 
     private bool Mutate(string description, IReadOnlyCollection<string> selection, Func<ManagerProfileEntry, ManagerProfileEntry> mutation) =>
