@@ -39,6 +39,8 @@ public sealed record ChoirManifest(
 {
     public IReadOnlyList<string> RequiredCapabilities { get; init; } = [];
     public IReadOnlyList<string> OptionalCapabilities { get; init; } = [];
+    public IReadOnlyList<string> LoadBefore { get; init; } = [];
+    public IReadOnlyList<string> LoadAfter { get; init; } = [];
 }
 
 public sealed record ArchiveClass(string ClassName, string EntryPath, string Sha256);
@@ -99,7 +101,10 @@ public sealed record Conflict(
     bool NoValidOrder,
     string Explanation,
     string RecommendedAction,
-    IReadOnlyList<string> Evidence);
+    IReadOnlyList<string> Evidence)
+{
+    public IReadOnlyList<ConfigurationEvidence> Configuration { get; init; } = [];
+}
 
 public sealed record DependencyGraphResult(
     IReadOnlyList<string> DeterministicOrder,
@@ -119,6 +124,7 @@ public sealed record ScanReport(
     string PriorityRule,
     DateTimeOffset ScannedAtUtc)
 {
+    public CompatibilityAnalysisDetails? Analysis { get; init; }
     public VanillaComparisonSummary VanillaComparison { get; init; } = VanillaComparisonSummary.Unavailable;
 
     [JsonIgnore]

@@ -4,6 +4,33 @@ namespace ChoirLauncher.Core;
 
 public static class DependencyGraphResolver
 {
+    public static IEnumerable<(ModInstallation Before, ModInstallation After, string Explanation)> InvertedRequirements(IReadOnlyList<ModInstallation> mods)
+    {
+        var enabled = mods.Where(x => x.Enabled && x.Priority.HasValue).OrderBy(x => x.Priority).ToArray();
+        var byId = enabled.GroupBy(x => x.LogicalModId, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Last(), StringComparer.Ordinal);
+        foreach (var mod in enabled)
+        {
+            foreach (var required in mod.Manifest?.Required ?? [])
+                if (byId.TryGetValue(required.ModId, out var dependency) && dependency.Priority > mod.Priority)
+                    yield return (dependency, mod, $"{dependency.LogicalModId} must load before {mod.LogicalModId}.");
+
+            foreach (var id in mod.Manifest?.LoadAfter ?? [])
+                if (byId.TryGetValue(id, out var before) && before.Priority > mod.Priority)
+                    yield return (before, mod, $"{mod.LogicalModId} declares that it loads after {id}.");
+            foreach (var id in mod.Manifest?.LoadBefore ?? [])
+                if (byId.TryGetValue(id, out var after) && after.Priority < mod.Priority)
+                    yield return (mod, after, $"{mod.LogicalModId} declares that it loads before {id}.");
+
+            foreach (var capability in mod.Manifest?.RequiredCapabilities ?? [])
+            {
+                var providers = enabled.Where(x => (x.Manifest?.Capabilities ?? []).Contains(capability, StringComparer.Ordinal)).ToArray();
+                if (providers.Length > 0 && providers.All(x => x.Priority > mod.Priority))
+                    yield return (providers[0], mod, $"A provider of {capability} must load before {mod.LogicalModId}.");
+            }
+        }
+    }
+
     public static DependencyGraphResult Resolve(IReadOnlyList<ModInstallation> mods)
     {
         var byId = mods.GroupBy(x => x.LogicalModId, StringComparer.Ordinal)
@@ -50,6 +77,10 @@ public static class DependencyGraphResolver
                 if (capabilityProviders.TryGetValue(capability, out var providers))
                     foreach (var provider in providers.Where(x => x.LogicalModId != mod.LogicalModId))
                         edges[provider.LogicalModId].Add(mod.LogicalModId);
+            foreach (var id in mod.Manifest?.LoadAfter ?? [])
+                if (byId.ContainsKey(id)) edges[id].Add(mod.LogicalModId);
+            foreach (var id in mod.Manifest?.LoadBefore ?? [])
+                if (byId.ContainsKey(id)) edges[mod.LogicalModId].Add(id);
             foreach (var incompatible in mod.Manifest?.Incompatible ?? [])
                 if (byId.ContainsKey(incompatible)) errors.Add($"Incompatible mod active: {incompatible}.");
             if (errors.Count > 0) blockers[mod.LogicalModId] = errors;
@@ -128,6 +159,11 @@ public static class ConflictAnalyzer
         AddDuplicateArtifacts(enabled, conflicts);
         AddStableIdCollisions(enabled, conflicts);
         AddManifestIssues(enabled, conflicts);
+        foreach (var (before, after, explanation) in DependencyGraphResolver.InvertedRequirements(enabled)
+                     .DistinctBy(x => (x.Before.InstallationId, x.After.InstallationId)))
+            conflicts.Add(Make("load-order-constraint", Severity.Medium, Confidence.Proven, [before, after],
+                $"{before.LogicalModId} before {after.LogicalModId}", null, true, false, explanation,
+                "Move the required provider or declared predecessor to a lower priority number.", []));
         AddProviderCollisions(enabled, conflicts);
         AddPackageIntegrity(enabled, conflicts);
         AddVanillaInteractions(enabled, vanillaContent ?? VanillaContentIndex.Empty, conflicts);
@@ -165,7 +201,7 @@ public static class ConflictAnalyzer
             var ignoreVanilla = mod.DataFiles.Where(x => x.Category == "runtime-selected" &&
                 Path.GetFileName(x.RelativePath).Equals("_IgnoreVanilla.txt", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (ignoreVanilla.Length > 0)
-                output.Add(Make("ignore-vanilla-directive", Severity.High, Confidence.Proven, [mod], "_IgnoreVanilla.txt",
+                output.Add(Make("ignore-vanilla-directive", Severity.Medium, Confidence.Proven, [mod], "_IgnoreVanilla.txt",
                     null, false, false, "The package requests broad suppression of vanilla assets for part of its virtual tree.",
                     "Verify the directive is intentional and test the affected game version in isolation.",
                     ignoreVanilla.Select(x => x.RelativePath)));
@@ -207,7 +243,7 @@ public static class ConflictAnalyzer
             if (exactOverrides.Count > 0)
                 output.Add(Make("vanilla-data-override", Severity.Informational, Confidence.Proven, [mod],
                     $"{exactOverrides.Count} vanilla data path override(s)", mod.InstallationId, true, false,
-                    "The mod intentionally supplies files at vanilla virtual paths.",
+                    "The mod supplies files at vanilla virtual paths.",
                     "No action is required unless another enabled mod overrides the same paths.",
                     exactOverrides.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(100)));
 
@@ -288,13 +324,20 @@ public static class ConflictAnalyzer
         {
             var entries = group.OrderByDescending(x => x.m.Priority ?? int.MinValue).ToArray();
             var hashes = entries.Select(x => x.f.Sha256).Distinct(StringComparer.Ordinal).Count();
-            var keyResult = AnalyzeTextKeys(entries.Select(x => x.f.PhysicalPath).ToArray());
-            var category = hashes == 1 ? "identical-data-path" : keyResult.Category;
-            var severity = hashes == 1 ? Severity.Informational : keyResult.Severity;
-            output.Add(Make(category, severity, hashes == 1 ? Confidence.Proven : keyResult.Confidence, entries.Select(x => x.m).Distinct().ToArray(), group.Key,
-                entries[0].m.InstallationId, true, false,
-                hashes == 1 ? "Enabled mods provide identical bytes at the same virtual path." : keyResult.Explanation,
-                "Review and explicitly order the intended winner; Songs of Syx resolves the virtual path before parsing it.", entries.Select(x => $"{x.m.InstallationId}:{x.f.Sha256}")));
+            var identical = hashes == 1;
+            var text = group.Key.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+            output.Add(Make(identical ? "identical-data-path" : "data-path-collision",
+                identical ? Severity.Informational : Severity.Medium,
+                identical ? Confidence.Proven : Confidence.Possible,
+                entries.Select(x => x.m).Distinct().ToArray(), group.Key,
+                text ? null : entries[0].m.InstallationId, !identical && !text, false,
+                identical ? "Enabled mods provide identical bytes at this virtual path."
+                    : text ? "Enabled mods supply different content at this path. Some game readers combine TXT files."
+                    : "Enabled mods supply different content at this path. First-match readers select the highest-priority copy.",
+                identical ? "No action is needed for the duplicate bytes. Check for append directives with Deep Scan."
+                    : text ? "Run Deep Scan to compare values and assess the applicable loading rule."
+                    : "Review the copies and give the intended asset higher priority.",
+                entries.Select(x => $"{x.m.InstallationId}:{x.f.Sha256}")));
         }
     }
 
@@ -307,7 +350,7 @@ public static class ConflictAnalyzer
             var identical = entries.Select(x => x.c.Sha256).Distinct(StringComparer.Ordinal).Count() == 1;
             var vanillaShadow = IsVanillaNamespace(group.Key);
             output.Add(Make(identical ? "identical-class-duplicate" : vanillaShadow ? "vanilla-shadow-collision" : "class-collision", identical ? Severity.Low : Severity.Blocking, Confidence.Proven,
-                entries.Select(x => x.m).Distinct().ToArray(), group.Key, entries[0].m.InstallationId, false, true,
+                entries.Select(x => x.m).Distinct().ToArray(), group.Key, null, false, !identical,
                 identical ? "Byte-identical class definitions share the same binary name; the first classpath copy wins." : "Different class definitions share the same binary name; classpath order can only hide one implementation.",
                 identical ? "Remove redundant embedded classes where practical." : "Do not enable both builds unless their authors provide an explicit compatibility patch.", entries.Select(x => $"{x.m.InstallationId}:{x.c.Sha256}")));
         }
@@ -351,7 +394,8 @@ public static class ConflictAnalyzer
     private static void AddStableIdCollisions(IEnumerable<ModInstallation> mods, List<Conflict> output)
     {
         foreach (var group in mods.SelectMany(m => m.StableIds.Select(x => (m, x))).GroupBy(x => (x.x.Kind, x.x.Id))
-                     .Where(x => x.Select(y => y.m.InstallationId).Distinct(StringComparer.Ordinal).Count() > 1))
+                     .Where(x => x.Select(y => y.m.InstallationId).Distinct(StringComparer.Ordinal).Count() > 1 &&
+                                 x.Select(y => y.x.EvidencePath).Distinct(StringComparer.Ordinal).Count() > 1))
         {
             var entries = group.OrderByDescending(x => x.m.Priority ?? int.MinValue).ToArray();
             output.Add(Make("stable-id-collision", Severity.High, Confidence.Likely, entries.Select(x => x.m).Distinct().ToArray(), $"{group.Key.Kind}:{group.Key.Id}",
@@ -415,7 +459,7 @@ public static class ConflictAnalyzer
             severity, confidence, mods.Select(x => x.InstallationId).Distinct(StringComparer.Ordinal).ToArray(), target, winner,
             orderResolvable, noValidOrder, explanation, action, evidence.ToArray());
 
-    private static string CanonicalRuntimePath(string relative)
+    internal static string CanonicalRuntimePath(string relative)
     {
         var slash = relative.Replace('\\', '/');
         var index = slash.IndexOf('/');
@@ -428,42 +472,6 @@ public static class ConflictAnalyzer
     private static bool IsPlatformRuntime(ModInstallation mod) =>
         mod.LogicalModId is "syxforge" or "choir.framework" ||
         mod.Manifest?.DescriptorKind.Equals("detected SyxForge runtime", StringComparison.OrdinalIgnoreCase) == true;
-
-    private static (string Category, Severity Severity, Confidence Confidence, string Explanation) AnalyzeTextKeys(IReadOnlyList<string> paths)
-    {
-        try
-        {
-            var maps = paths.Select(ParseSimpleKeys).ToArray();
-            if (maps.Any(x => x.Count == 0)) return ("data-path-collision", Severity.Medium, Confidence.Unknown, "Enabled mods provide different bytes at the same virtual path; key-level semantics were not parseable.");
-            var common = maps.Select(x => x.Keys.AsEnumerable()).Aggregate((a, b) => a.Intersect(b, StringComparer.Ordinal)).ToArray();
-            if (common.Length == 0) return ("data-disjoint-keys", Severity.Low, Confidence.Possible, "Static parsing found disjoint keys, but the game selects one virtual file before parsing, so independent-looking entries still do not merge automatically.");
-            var conflicting = common.Where(key => maps.Select(x => x[key]).Distinct(StringComparer.Ordinal).Count() > 1).ToArray();
-            return conflicting.Length == 0
-                ? ("data-identical-keys", Severity.Low, Confidence.Likely, "Overlapping parsed keys have identical textual values, although other file semantics may differ.")
-                : ("data-conflicting-keys", Severity.High, Confidence.Likely, $"Parsed keys differ: {string.Join(",", conflicting.Take(10))}.");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return ("data-path-collision", Severity.Medium, Confidence.Unknown, $"Key-level comparison failed: {ex.Message}");
-        }
-    }
-
-    private static Dictionary<string, string> ParseSimpleKeys(string path)
-    {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!File.Exists(path) || new FileInfo(path).Length > 2 * 1024 * 1024) return result;
-        foreach (var raw in File.ReadLines(path).Take(20_000))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith('#')) continue;
-            var separator = line.IndexOf(':');
-            if (separator < 1) separator = line.IndexOf('=');
-            if (separator < 1) continue;
-            var key = line[..separator].Trim(' ', '\t', '"');
-            if (MetadataParsers.IsStableId(key)) result[key] = line[(separator + 1)..].Trim().TrimEnd(',');
-        }
-        return result;
-    }
 }
 
 public sealed record OrderSuggestion(
@@ -482,7 +490,8 @@ public static class OrderSuggester
         var enabled = mods.Where(x => x.Enabled).OrderBy(x => x.Priority ?? int.MaxValue).ToArray();
         var byLogical = enabled.GroupBy(x => x.LogicalModId, StringComparer.Ordinal)
             .ToDictionary(x => x.Key, x => x.OrderByDescending(m => m.Priority ?? int.MinValue).First(), StringComparer.Ordinal);
-        var byInstallation = enabled.ToDictionary(x => x.InstallationId, StringComparer.Ordinal);
+        var byInstallation = enabled.GroupBy(x => x.InstallationId, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Last(), StringComparer.Ordinal);
         var edges = byLogical.Keys.ToDictionary(x => x, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         var reasons = byLogical.Keys.ToDictionary(x => x, _ => new List<string>(), StringComparer.Ordinal);
         var skipped = new List<string>();
@@ -520,6 +529,16 @@ public static class OrderSuggester
                     if (edges[provider.LogicalModId].Add(mod.LogicalModId))
                         reasons[mod.LogicalModId].Add($"Loads after provider {provider.LogicalModId} for optional capability {capability}.");
             }
+        }
+
+        foreach (var mod in byLogical.Values)
+        {
+            foreach (var before in mod.Manifest?.LoadAfter ?? [])
+                if (byLogical.ContainsKey(before) && edges[before].Add(mod.LogicalModId))
+                    reasons[mod.LogicalModId].Add($"Declares that it loads after {before}.");
+            foreach (var after in mod.Manifest?.LoadBefore ?? [])
+                if (byLogical.ContainsKey(after) && edges[mod.LogicalModId].Add(after))
+                    reasons[mod.LogicalModId].Add($"Declares that it loads before {after}.");
         }
 
         foreach (var conflict in conflicts.Where(x => x.OrderResolvable && x.CurrentWinner is not null && x.InvolvedMods.Count > 1)

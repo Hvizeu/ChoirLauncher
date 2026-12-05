@@ -78,7 +78,9 @@ public static class MetadataParsers
             kind, diagnostics.Count == 0, diagnostics)
         {
             RequiredCapabilities = SplitCsv(Get(values, "requiresCapabilities")),
-            OptionalCapabilities = SplitCsv(Get(values, "optionalCapabilities"))
+            OptionalCapabilities = SplitCsv(Get(values, "optionalCapabilities")),
+            LoadBefore = SplitCsv(Get(values, "loadBefore")).Where(IsStableId).ToArray(),
+            LoadAfter = SplitCsv(Get(values, "loadAfter")).Where(IsStableId).ToArray()
         };
     }
 
@@ -100,7 +102,13 @@ public static class MetadataParsers
                 JsonDependencies(root, "optional", true, diagnostics),
                 JsonStrings(root, "incompatible"), JsonStrings(root, "capabilities"),
                 NullIfEmpty(GetString(root, "gameVersion")), NullIfEmpty(GetString(root, "choirApi")),
-                "META-INF/choir/mod.json", diagnostics.Count == 0, diagnostics);
+                "META-INF/choir/mod.json", diagnostics.Count == 0, diagnostics)
+            {
+                RequiredCapabilities = JsonStrings(root, "requiresCapabilities"),
+                OptionalCapabilities = JsonStrings(root, "optionalCapabilities"),
+                LoadBefore = JsonStrings(root, "loadBefore").Where(IsStableId).ToArray(),
+                LoadAfter = JsonStrings(root, "loadAfter").Where(IsStableId).ToArray()
+            };
         }
         catch (JsonException ex)
         {

@@ -9,7 +9,7 @@ static async Task<int> MainAsync(string[] args)
     if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
     {
         Console.WriteLine("ChoirLauncher proof of concept (read-only live scanner)");
-        Console.WriteLine("  scan --local <path> --workshop <path> --settings <path> [--game-jar <path>] --out <report.html|report.md|report.json>");
+        Console.WriteLine("  scan --local <path> --workshop <path> --settings <path> [--game-jar <path>] [--mode standard|deep] --out <report.html|report.md|report.json>");
         Console.WriteLine("  profile --scan <scan.json> --id <id> --name <name> --out <profile.json>");
         Console.WriteLine("  simulate-write --settings-copy <path> --sandbox <path> --order <a,b,c>");
         Console.WriteLine("There is intentionally no command to modify live settings or launch the game.");
@@ -28,6 +28,14 @@ static async Task<int> MainAsync(string[] args)
                 var scanner = new ModScanner();
                 var report = scanner.Scan(new(Required(options, "local"), Required(options, "workshop"), Required(options, "settings"),
                     gameJar, game.Version?.Major ?? BuildInfo.TargetGameMajor, game.Version?.Display ?? BuildInfo.TargetGameVersion));
+                var mode = Optional(options, "mode") switch
+                {
+                    null or "standard" => CompatibilityScanMode.Standard,
+                    "deep" => CompatibilityScanMode.Deep,
+                    _ => throw new ArgumentException("--mode must be standard or deep.")
+                };
+                if (mode == CompatibilityScanMode.Deep)
+                    report = new CompatibilityScanService().Scan(report, gameJar, mode);
                 var output = Required(options, "out");
                 EnsureExplicitOutput(output);
                 var reportHash = CompatibilityReportWriter.Write(output, report);

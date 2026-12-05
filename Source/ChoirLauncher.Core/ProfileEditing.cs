@@ -60,6 +60,14 @@ public sealed class ProfileEditorSession
         return Insert(remaining, selected, insertion, "Move selection down", selectedEntryIds);
     }
 
+    public bool SetOrderRules(IReadOnlyList<ProfileOrderRule> rules)
+    {
+        ManagerProfileValidator.ValidateOrderRules(rules);
+        if (Current.OrderRules.SequenceEqual(rules)) return false;
+        return CommitProfile("Edit profile order rules",
+            Current with { OrderRules = rules.ToArray(), ModifiedUtc = DateTimeOffset.UtcNow }, []);
+    }
+
     public bool SetEnabled(IReadOnlyCollection<string> entryIds, bool enabled, string description = "Change enabled state") =>
         Mutate(description, entryIds, entry => entryIds.Contains(entry.EntryId, StringComparer.Ordinal) ? entry with { Enabled = enabled } : entry);
 
@@ -123,6 +131,7 @@ public sealed class ProfileEditorSession
         {
             TargetGameVersion = source.TargetGameVersion,
             Mods = source.Mods,
+            OrderRules = source.OrderRules.ToArray(),
             RemovedMods = source.RemovedMods,
             AcknowledgedWarnings = [],
             LastSuccessfulApplication = null,
