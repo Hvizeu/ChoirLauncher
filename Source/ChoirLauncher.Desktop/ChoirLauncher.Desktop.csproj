@@ -25,4 +25,7 @@
     <AvaloniaResource Include="Assets\OwnerLauncherBackground.png" />
     <AvaloniaResource Include="Assets\SongsOfSyxIcon64.png" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ChoirLauncher.Desktop.Tests" />
+  </ItemGroup>
 </Project>

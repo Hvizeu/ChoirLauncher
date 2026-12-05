@@ -49,8 +49,8 @@ public sealed class MainWindowViewModel : ObservableObject
     }
 
     public ObservableCollection<ManagerProfile> Profiles { get; } = [];
-    public ObservableCollection<ModRowViewModel> Rows { get; } = [];
-    public ObservableCollection<ModRowViewModel> VisibleRows { get; } = [];
+    public IReadOnlyList<ModRowViewModel> Rows { get; private set; } = [];
+    public IReadOnlyList<ModRowViewModel> VisibleRows { get; private set; } = [];
     public IReadOnlyList<Conflict> Conflicts => conflicts;
     public IReadOnlyList<ConfigurationBackup> Backups => new ConfigurationBackupStore(storage.Backups).List();
     public ManagerStoragePaths StoragePaths => storage;
@@ -85,13 +85,13 @@ public sealed class MainWindowViewModel : ObservableObject
     public string SearchText
     {
         get => searchText;
-        set { if (Set(ref searchText, value)) { ApplyFilter(); Raise(nameof(IsFiltering)); Raise(nameof(CanDrag)); } }
+        set { if (Set(ref searchText, value)) ApplyFilter(); }
     }
 
     public string Filter
     {
         get => filter;
-        set { if (Set(ref filter, value)) { ApplyFilter(); Raise(nameof(IsFiltering)); Raise(nameof(CanDrag)); } }
+        set { if (Set(ref filter, value)) ApplyFilter(); }
     }
 
     public string Status { get => status; private set => Set(ref status, value); }
@@ -328,12 +328,25 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void Toggle(IReadOnlyCollection<string> ids) { if (editor?.ToggleEnabled(ids) == true) AfterEdit(); }
     public void SetEnabled(IReadOnlyCollection<string> ids, bool enabled) { if (editor?.SetEnabled(ids, enabled, enabled ? "Enable selection" : "Disable selection") == true) AfterEdit(); }
-    public void MoveBefore(IReadOnlyCollection<string> ids, string target) { if (!CanDrag) return; if (editor?.MoveBefore(ids, target) == true) AfterEdit(); }
-    public void MoveAfter(IReadOnlyCollection<string> ids, string target) { if (!CanDrag) return; if (editor?.MoveAfter(ids, target) == true) AfterEdit(); }
-    public void MoveUp(IReadOnlyCollection<string> ids) { if (editor?.MoveUp(ids) == true) AfterEdit(); }
-    public void MoveDown(IReadOnlyCollection<string> ids) { if (editor?.MoveDown(ids) == true) AfterEdit(); }
-    public void MoveTop(IReadOnlyCollection<string> ids) { if (editor?.MoveToTop(ids) == true) AfterEdit(); }
-    public void MoveBottom(IReadOnlyCollection<string> ids) { if (editor?.MoveToBottom(ids) == true) AfterEdit(); }
+    public void MoveToPriority(string entryId, string? text)
+    {
+        if (!ModPriorityOrder.TryParsePosition(text, TotalCount, out var position))
+        {
+            Status = $"Enter a whole-number priority from 1 to {TotalCount}.";
+            return;
+        }
+
+        Reorder(() => editor?.MoveToPosition(entryId, position) == true);
+    }
+
+    public void MoveBefore(IReadOnlyCollection<string> ids, string target) =>
+        Reorder(() => editor?.MoveBefore(ids, target) == true);
+    public void MoveAfter(IReadOnlyCollection<string> ids, string target) =>
+        Reorder(() => editor?.MoveAfter(ids, target) == true);
+    public void MoveUp(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveUp(ids) == true);
+    public void MoveDown(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveDown(ids) == true);
+    public void MoveTop(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveToTop(ids) == true);
+    public void MoveBottom(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveToBottom(ids) == true);
     public void Remove(IReadOnlyCollection<string> ids) { if (editor?.Remove(ids) == true) AfterEdit(); }
     public void RestoreRemoved(IReadOnlyCollection<string> ids) { if (editor?.RestoreRemoved(ids) == true) AfterEdit(); }
     public void Relink(string entryId, ModInstallation installation) { if (editor?.Relink(entryId, installation) == true) AfterEdit(); }
@@ -504,6 +517,13 @@ public sealed class MainWindowViewModel : ObservableObject
         editor = new(latest); savedProfileText = ManagerProfileRepository.Serialize(latest); Recompute();
     }
 
+    private void Reorder(Func<bool> move)
+    {
+        if (!move()) return;
+        AfterEdit();
+        Status = "Mod priority updated.";
+    }
+
     private void AfterEdit() { Recompute(); RaiseState(); }
 
     private void Recompute()
@@ -515,17 +535,25 @@ public sealed class MainWindowViewModel : ObservableObject
         graph = DependencyGraphResolver.Resolve(enabled);
         conflicts = ConflictAnalyzer.Analyze(effective, resolved.EffectiveOfficialOrder, BuildInfo.TargetGameMajor, scan.VanillaContent);
         orderSuggestion = OrderSuggester.Suggest(effective, resolved.EffectiveOfficialOrder, conflicts);
-        Rows.Clear();
+        RebuildRows();
+    }
+
+    private void RebuildRows()
+    {
+        if (resolved is null || graph is null) return;
+        var severityByInstallation = conflicts.SelectMany(conflict => conflict.InvolvedMods.Select(id => (id, conflict.Severity)))
+            .GroupBy(x => x.id, StringComparer.Ordinal).ToDictionary(x => x.Key, x => (Severity?)x.Min(item => item.Severity), StringComparer.Ordinal);
+        var rows = new List<ModRowViewModel>(resolved.Entries.Count);
         for (var index = 0; index < resolved.Entries.Count; index++)
         {
             var item = resolved.Entries[index];
             var installationId = item.Installation?.InstallationId;
-            var severity = conflicts.Where(c => c.InvolvedMods.Contains(installationId ?? item.Entry.InstallationIdHint ?? item.Entry.EntryId, StringComparer.Ordinal))
-                .Select(c => (Severity?)c.Severity).OrderBy(x => x).FirstOrDefault();
+            var severity = severityByInstallation.GetValueOrDefault(installationId ?? item.Entry.InstallationIdHint ?? item.Entry.EntryId);
             var logicalModId = item.Installation?.LogicalModId ?? item.Entry.LogicalModId;
             var dependency = graph.Blockers.TryGetValue(logicalModId, out var blockers) ? string.Join("; ", blockers) : "OK";
-            Rows.Add(new() { EntryId = item.Entry.EntryId, Position = index, Entry = item.Entry, Resolution = item, HighestSeverity = severity, DependencyStatus = dependency, Enabled = item.Entry.Enabled });
+            rows.Add(new() { EntryId = item.Entry.EntryId, Position = index, Entry = item.Entry, Resolution = item, HighestSeverity = severity, DependencyStatus = dependency, Enabled = item.Entry.Enabled });
         }
+        Rows = rows;
         ApplyFilter();
         RaiseState();
     }
@@ -611,7 +639,8 @@ public sealed class MainWindowViewModel : ObservableObject
             "Incompatible" => source.Where(x => x.Compatibility != "V71"),
             _ => source
         };
-        VisibleRows.Clear(); foreach (var row in source) VisibleRows.Add(row);
+        VisibleRows = source.ToArray();
+        Raise(nameof(VisibleRows));
     }
 
     private void ReplaceProfileInList(ManagerProfile profile)

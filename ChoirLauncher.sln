@@ -10,12 +10,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ChoirLauncher.Desktop", "So
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ChoirLauncher.Core.Tests", "Source\ChoirLauncher.Core.Tests\ChoirLauncher.Core.Tests.csproj", "{83ED5F58-C452-497C-AAF5-68425449C86F}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ChoirLauncher.Desktop.Tests", "Source\ChoirLauncher.Desktop.Tests\ChoirLauncher.Desktop.Tests.csproj", "{09DB3A42-1214-4B64-9767-2F7501F1E022}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{09DB3A42-1214-4B64-9767-2F7501F1E022}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{09DB3A42-1214-4B64-9767-2F7501F1E022}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{09DB3A42-1214-4B64-9767-2F7501F1E022}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{09DB3A42-1214-4B64-9767-2F7501F1E022}.Release|Any CPU.Build.0 = Release|Any CPU
 		{A0636E0D-A258-47EB-B42F-B9D9D98EFD84}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{A0636E0D-A258-47EB-B42F-B9D9D98EFD84}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A0636E0D-A258-47EB-B42F-B9D9D98EFD84}.Release|Any CPU.ActiveCfg = Release|Any CPU
