@@ -257,6 +257,9 @@ public sealed class LauncherOptionsWriter
             return new(false, false, false, null, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}): {x.Reason}").ToArray());
         using var applyLock = lockFactory.TryAcquire(preview.TargetPath, TimeSpan.FromSeconds(2));
         if (!applyLock.Acquired) return new(false, false, false, null, null, ["Another ChoirLauncher apply or restore operation holds the lock."]);
+        running = processInspector.FindBlockingProcesses();
+        if (running.Count > 0)
+            return new(false, false, false, null, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}): {x.Reason}").ToArray());
         cancellationToken.ThrowIfCancellationRequested();
 
         var currentBytes = await File.ReadAllBytesAsync(preview.TargetPath, cancellationToken);
@@ -268,6 +271,7 @@ public sealed class LauncherOptionsWriter
 
         var backup = backups.Create(currentBytes, preview.ProposedSha256, "launcher-settings");
         var temporary = Path.Combine(Path.GetDirectoryName(preview.TargetPath)!, ".LauncherSettings.choirlauncher-options-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var replaced = false;
         try
         {
             var proposedBytes = Encoding.UTF8.GetBytes(preview.ProposedText);
@@ -277,7 +281,9 @@ public sealed class LauncherOptionsWriter
                 stream.Flush(true);
             }
             Validate(await File.ReadAllBytesAsync(temporary, cancellationToken), preview);
+            cancellationToken.ThrowIfCancellationRequested();
             AtomicFile.Replace(temporary, preview.TargetPath);
+            replaced = true;
             var finalBytes = await File.ReadAllBytesAsync(preview.TargetPath, cancellationToken);
             Validate(finalBytes, preview);
             backups.RecordResult(backup, "APPLIED_LAUNCHER_SETTINGS", null);
@@ -286,10 +292,12 @@ public sealed class LauncherOptionsWriter
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
         {
             if (File.Exists(temporary)) File.Delete(temporary);
-            var rollback = await RestoreBytesAsync(preview.TargetPath, currentBytes, preview.CurrentSha256, cancellationToken);
-            var diagnostics = new[] { "Launcher settings apply failed: " + ex.Message, rollback ? "Rollback restored the original bytes." : "Rollback failed; inspect the verified backup immediately." };
-            backups.RecordResult(backup, rollback ? "ROLLED_BACK" : "ROLLBACK_FAILED", string.Join(" ", diagnostics));
-            return new(false, true, rollback, backup.Metadata.BackupId, File.Exists(preview.TargetPath) ? Hashing.Sha256File(preview.TargetPath) : null, diagnostics);
+            // Once the file is replaced, rollback must run even when the caller cancelled.
+            var rollback = replaced && await RestoreBytesAsync(preview.TargetPath, currentBytes, preview.CurrentSha256, CancellationToken.None);
+            var diagnostics = new[] { "Launcher settings apply failed: " + ex.Message, !replaced ? "The settings file was not replaced." :
+                rollback ? "Rollback restored the original bytes." : "Rollback failed; inspect the verified backup immediately." };
+            backups.RecordResult(backup, !replaced ? "NOT_APPLIED" : rollback ? "ROLLED_BACK" : "ROLLBACK_FAILED", string.Join(" ", diagnostics));
+            return new(false, replaced, rollback, backup.Metadata.BackupId, File.Exists(preview.TargetPath) ? Hashing.Sha256File(preview.TargetPath) : null, diagnostics);
         }
         finally
         {
@@ -316,8 +324,9 @@ public sealed class LauncherOptionsWriter
                 await stream.WriteAsync(bytes, cancellationToken);
                 stream.Flush(true);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             AtomicFile.Replace(temporary, targetPath);
-            var actual = await File.ReadAllBytesAsync(targetPath, cancellationToken);
+            var actual = await File.ReadAllBytesAsync(targetPath, CancellationToken.None);
             _ = LauncherSettingsDocument.Parse(Encoding.UTF8.GetString(actual));
             return Hashing.Sha256(actual) == expectedHash;
         }
@@ -356,6 +365,9 @@ public sealed class OfficialConfigurationWriter
         if (running.Count > 0) return new(false, false, false, null, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}): {x.Reason}").ToArray());
         using var applyLock = lockFactory.TryAcquire(preview.TargetPath, TimeSpan.FromSeconds(2));
         if (!applyLock.Acquired) return new(false, false, false, null, null, ["Another ChoirLauncher apply or restore operation holds the lock."]);
+        running = processInspector.FindBlockingProcesses();
+        if (running.Count > 0)
+            return new(false, false, false, null, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}): {x.Reason}").ToArray());
         cancellationToken.ThrowIfCancellationRequested();
 
         var currentBytes = await File.ReadAllBytesAsync(preview.TargetPath, cancellationToken);
@@ -366,6 +378,7 @@ public sealed class OfficialConfigurationWriter
         var backup = backups.Create(currentBytes, preview);
         var temporary = Path.Combine(Path.GetDirectoryName(preview.TargetPath)!, ".LauncherSettings.choirlauncher-" + Guid.NewGuid().ToString("N") + ".tmp");
         var diagnostics = new List<string>();
+        var replaced = false;
         try
         {
             var proposedBytes = Encoding.UTF8.GetBytes(preview.ProposedText);
@@ -377,7 +390,9 @@ public sealed class OfficialConfigurationWriter
             var tempBytes = await File.ReadAllBytesAsync(temporary, cancellationToken);
             ValidateProposed(tempBytes, preview);
             faults.At("before-replace");
+            cancellationToken.ThrowIfCancellationRequested();
             AtomicFile.Replace(temporary, preview.TargetPath);
+            replaced = true;
             faults.At("after-replace");
             var finalBytes = await File.ReadAllBytesAsync(preview.TargetPath, cancellationToken);
             ValidateProposed(finalBytes, preview);
@@ -389,10 +404,12 @@ public sealed class OfficialConfigurationWriter
         {
             diagnostics.Add("Apply failed: " + ex.Message);
             if (File.Exists(temporary)) File.Delete(temporary);
-            var rollback = await RestoreBytesAsync(preview.TargetPath, currentBytes, preview.CurrentSha256, cancellationToken);
-            diagnostics.Add(rollback ? "Rollback restored the original bytes." : "Rollback failed; inspect backup immediately.");
-            backups.RecordResult(backup, rollback ? "ROLLED_BACK" : "ROLLBACK_FAILED", string.Join(" ", diagnostics));
-            return new(false, true, rollback, backup.Metadata.BackupId, File.Exists(preview.TargetPath) ? Hashing.Sha256File(preview.TargetPath) : null, diagnostics);
+            // Once the file is replaced, rollback must run even when the caller cancelled.
+            var rollback = replaced && await RestoreBytesAsync(preview.TargetPath, currentBytes, preview.CurrentSha256, CancellationToken.None);
+            diagnostics.Add(!replaced ? "The settings file was not replaced." :
+                rollback ? "Rollback restored the original bytes." : "Rollback failed; inspect backup immediately.");
+            backups.RecordResult(backup, !replaced ? "NOT_APPLIED" : rollback ? "ROLLED_BACK" : "ROLLBACK_FAILED", string.Join(" ", diagnostics));
+            return new(false, replaced, rollback, backup.Metadata.BackupId, File.Exists(preview.TargetPath) ? Hashing.Sha256File(preview.TargetPath) : null, diagnostics);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -404,6 +421,9 @@ public sealed class OfficialConfigurationWriter
         if (running.Count > 0) return new(false, false, false, backup.Metadata.BackupId, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}).").ToArray());
         using var applyLock = lockFactory.TryAcquire(targetPath, TimeSpan.FromSeconds(2));
         if (!applyLock.Acquired) return new(false, false, false, backup.Metadata.BackupId, null, ["Another apply or restore operation holds the lock."]);
+        running = processInspector.FindBlockingProcesses();
+        if (running.Count > 0)
+            return new(false, false, false, backup.Metadata.BackupId, null, running.Select(x => $"Blocking process {x.ProcessName} ({x.ProcessId}).").ToArray());
         var current = await File.ReadAllBytesAsync(targetPath, cancellationToken);
         var currentDoc = LauncherSettingsDocument.Parse(Encoding.UTF8.GetString(current));
         var bytes = await File.ReadAllBytesAsync(backup.DataPath, cancellationToken);
@@ -438,8 +458,9 @@ public sealed class OfficialConfigurationWriter
                 await stream.WriteAsync(bytes, cancellationToken);
                 stream.Flush(true);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             AtomicFile.Replace(temporary, targetPath);
-            var actual = await File.ReadAllBytesAsync(targetPath, cancellationToken);
+            var actual = await File.ReadAllBytesAsync(targetPath, CancellationToken.None);
             _ = LauncherSettingsDocument.Parse(Encoding.UTF8.GetString(actual));
             return Hashing.Sha256(actual) == expectedHash;
         }

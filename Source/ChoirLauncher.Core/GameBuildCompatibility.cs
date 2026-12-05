@@ -193,7 +193,7 @@ public static class SongsOfSyxGameArtifactInspector
                 : throw new InvalidDataException("Invalid Java UTF-8 constant-pool reference.");
     }
 
-    private ref struct BigEndianReader
+    internal ref struct BigEndianReader
     {
         private readonly ReadOnlySpan<byte> bytes;
         private int offset;

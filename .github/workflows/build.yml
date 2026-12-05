@@ -30,10 +30,12 @@ jobs:
         with:
           lfs: true
 
-      - name: Install .NET 8 SDK
+      - name: Install .NET build SDK and target runtime
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Restore
         run: dotnet restore ./ChoirLauncher.sln

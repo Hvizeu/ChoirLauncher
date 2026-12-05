@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Input;
@@ -12,11 +13,12 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ChoirLauncher.Core;
 
 namespace ChoirLauncher.Desktop;
 
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     private const int ModListColumnCount = 10;
     private const double ColumnSeparatorWidth = 5;
@@ -53,13 +55,25 @@ public sealed class MainWindow : Window
     private double[]? modListColumnWidths;
     private bool fittingColumnWidths;
     private Point dragStart;
-    private bool dragArmed;
-    private PointerPressedEventArgs? dragPress;
+    private readonly DispatcherTimer dragScrollTimer = new() { Interval = TimeSpan.FromMilliseconds(20) };
+    private IPointer? dragPointer;
+    private ManagerProfile? dragProfile;
+    private IReadOnlyList<string> dragIds = [];
+    private Point dragLocation;
+    private bool dragging;
+    private bool replacingVisibleRows;
+    private ScrollViewer? dragScrollViewer;
+    private ScrollContentPresenter? dragViewport;
+    private Border? dragIndicator;
+    private bool dragBefore;
+    private string? dragTarget;
     private CancellationTokenSource? updateCheckCancellation;
 
     public MainWindow() : this(new MainWindowViewModel()) { }
 
-    public MainWindow(MainWindowViewModel viewModel)
+    public MainWindow(MainWindowViewModel viewModel) : this(viewModel, true) { }
+
+    internal MainWindow(MainWindowViewModel viewModel, bool initializeOnOpen)
     {
         vm = viewModel;
         preferences = new(vm.StoragePaths);
@@ -81,16 +95,22 @@ public sealed class MainWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         RestoreWindowPreferences();
 
+        displayedProfileId = vm.CurrentProfile?.ProfileId;
         list = new ListBox
         {
             SelectionMode = SelectionMode.Multiple,
             ItemsSource = vm.VisibleRows,
-            ItemTemplate = new FuncDataTemplate<ModRowViewModel>((row, _) => CreateRow(row!), true),
+            ItemTemplate = new FuncDataTemplate<ModRowViewModel>((_, _) => new ModListRow(this), supportsRecycling: true),
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel())
         };
         ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-        list.SelectionChanged += (_, _) => UpdateSelectionDetails();
+        list.PointerMoved += (_, e) => MoveRowDrag(e);
+        list.PointerReleased += (_, e) => FinishRowDrag(e);
+        list.PointerCaptureLost += (_, e) => { if (e.Pointer == dragPointer) StopRowDrag(); };
+        list.LayoutUpdated += (_, _) => { if (dragging) UpdateRowDropTarget(); };
+        dragScrollTimer.Tick += (_, _) => ScrollDuringRowDrag();
+        list.SelectionChanged += (_, _) => { if (!replacingVisibleRows) UpdateSelectionDetails(); };
         AutomationProperties.SetName(list, "Profile mod list");
 
         details = new ContentControl { Margin = new(10) };
@@ -106,18 +126,31 @@ public sealed class MainWindow : Window
 
         conflictList = new ListBox
         {
-            ItemTemplate = new FuncDataTemplate<Conflict>((conflict, _) => CreateConflictCard(conflict), true)
+            ItemTemplate = new FuncDataTemplate<Conflict>((conflict, _) => CreateConflictCard(conflict))
         };
         backupList = new ListBox
         {
-            ItemTemplate = new FuncDataTemplate<ConfigurationBackup>((b, _) => new TextBlock { Text = $"{b!.Metadata.CreatedUtc:u} — {b.Metadata.ProfileId}\n{b.Metadata.OriginalSha256[..12]}… — {b.Metadata.Result}", Margin = new(6) }, true)
+            ItemTemplate = new FuncDataTemplate<ConfigurationBackup>((b, _) => b is null ? null : new TextBlock { Text = $"{b.Metadata.CreatedUtc:u} — {b.Metadata.ProfileId}\n{b.Metadata.OriginalSha256[..12]}… — {b.Metadata.Result}", Margin = new(6) })
         };
 
         Content = BuildLayout();
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Escape || dragPointer is null) return;
+            StopRowDrag();
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
         KeyDown += OnKeyDown;
-        Opened += async (_, _) => await InitializeAfterOpenAsync();
-        Closing += (_, _) => { updateCheckCancellation?.Cancel(); SaveWindowPreferences(); };
-        vm.PropertyChanged += (_, _) => UpdateUi();
+        if (initializeOnOpen) Opened += async (_, _) => await InitializeAfterOpenAsync();
+        Closing += (_, _) => { updateCheckCancellation?.Cancel(); StopRowDrag(); vm.CancelRefresh(); SaveWindowPreferences(); };
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.VisibleRows)) ReplaceVisibleRows();
+            else if (e.PropertyName is nameof(vm.Progress) or nameof(vm.Status) or nameof(vm.IsBusy))
+                UpdateStatus();
+            else if (e.PropertyName is not (nameof(vm.Filter) or nameof(vm.SearchText)))
+                UpdateUi();
+        };
     }
 
     private async Task InitializeAfterOpenAsync()
@@ -196,7 +229,7 @@ public sealed class MainWindow : Window
     private Control BuildHeader()
     {
         var profileSelector = new ComboBox { Width = 310, Height = 42, ItemsSource = vm.Profiles, VerticalAlignment = VerticalAlignment.Center };
-        profileSelector.Bind(SelectingItemsControl.SelectedItemProperty, new Binding(nameof(vm.SelectedProfile)) { Mode = BindingMode.TwoWay });
+        BindProfileSelection(profileSelector);
         profileSelector.ItemTemplate = new FuncDataTemplate<ManagerProfile>((profile, _) =>
             new TextBlock { Text = profile?.DisplayName ?? string.Empty });
         AutomationProperties.SetName(profileSelector, "Active profile");
@@ -311,10 +344,20 @@ public sealed class MainWindow : Window
     private Control BuildListArea()
     {
         var search = new TextBox { PlaceholderText = "Search name, logical ID, source ID, or author…", MinWidth = 320 };
-        search.Bind(TextBox.TextProperty, new Binding(nameof(vm.SearchText)) { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
+        search.Text = vm.SearchText;
+        search.TextChanged += (_, _) => vm.SearchText = search.Text ?? "";
         AutomationProperties.SetName(search, "Search mods");
         var filter = new ComboBox { Width = 150, ItemsSource = new[] { "All", "Enabled", "Disabled", "Local", "Workshop", "SyxForge", "Choir", "Legacy", "Missing", "Ambiguous", "Issues", "Incompatible" }, SelectedIndex = 0 };
-        filter.Bind(SelectingItemsControl.SelectedItemProperty, new Binding(nameof(vm.Filter)) { Mode = BindingMode.TwoWay });
+        filter.SelectedItem = vm.Filter;
+        filter.SelectionChanged += (_, _) =>
+        {
+            if (filter.SelectedItem is string selected) vm.Filter = selected;
+        };
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.SearchText) && search.Text != vm.SearchText) search.Text = vm.SearchText;
+            if (e.PropertyName == nameof(vm.Filter) && !Equals(filter.SelectedItem, vm.Filter)) filter.SelectedItem = vm.Filter;
+        };
         AutomationProperties.SetName(filter, "Filter mods");
 
         var searchRow = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
@@ -328,21 +371,19 @@ public sealed class MainWindow : Window
 
         var priority = new TextBlock
         {
-            Text = "Loads from low → high priority. Dependencies load first; the mods that use them must appear later.",
+            Text = "Loads from low to high priority. Select a priority to move a mod to that position in the full profile.",
             FontWeight = FontWeight.SemiBold,
             Foreground = Parchment,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.88
         };
         ToolTip.SetTip(priority, vm.PriorityHelp);
-        var filtered = new TextBlock { Text = "Clear the search and choose All to drag rows into a new order.", Foreground = Brushes.DarkOrange };
-        filtered.Bind(IsVisibleProperty, new Binding(nameof(vm.IsFiltering)));
         listLayout = new Grid
         {
-            RowDefinitions = new("Auto,Auto,Auto,Auto,*"), RowSpacing = 6, ClipToBounds = true,
+            RowDefinitions = new("Auto,Auto,Auto,*"), RowSpacing = 6, ClipToBounds = true,
             Children =
             {
-                At(searchRow, 0), At(priority, 1), At(filtered, 2), At(columnHeader, 3), At(list, 4)
+                At(searchRow, 0), At(priority, 1), At(columnHeader, 2), At(list, 3)
             }
         };
         AutomationProperties.SetName(listLayout, "Resizable mod table");
@@ -361,9 +402,7 @@ public sealed class MainWindow : Window
         detailButtons.Children.Add(Button("Remove from Profile", async (_, _) => await ConfirmRemoveAsync(), "Remove selected mods from this profile only; installed files are not deleted"));
         var detailPanel = new DockPanel(); DockPanel.SetDock(detailButtons, Dock.Top); detailPanel.Children.Add(detailButtons); detailPanel.Children.Add(new ScrollViewer { Content = details });
 
-        var conflictsPanel = new Grid { RowDefinitions = new("Auto,*") };
-        conflictsPanel.Children.Add(conflictContext);
-        Grid.SetRow(conflictList, 1); conflictsPanel.Children.Add(conflictList);
+        var conflictsPanel = BuildCompatibilityPane();
 
         detailsTabs = new TabControl
         {
@@ -462,7 +501,11 @@ public sealed class MainWindow : Window
             Children = { launchActionSelector, launchButton }
         };
         DockPanel.SetDock(launchGroup, Dock.Right);
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { selectedCount, conflictSummary, progress, status } };
+        var left = new Grid { ColumnDefinitions = new("Auto,Auto,Auto,*"), ColumnSpacing = 12, ClipToBounds = true };
+        left.Children.Add(selectedCount);
+        Grid.SetColumn(conflictSummary, 1); left.Children.Add(conflictSummary);
+        Grid.SetColumn(progress, 2); left.Children.Add(progress);
+        Grid.SetColumn(status, 3); left.Children.Add(status);
         var panel = new DockPanel { Margin = new(12, 8) }; panel.Children.Add(launchGroup); panel.Children.Add(left);
         return new Border
         {
@@ -473,82 +516,132 @@ public sealed class MainWindow : Window
         };
     }
 
-    private Control CreateRow(ModRowViewModel row)
+    private void StartRowDrag(ModRowViewModel row, PointerPressedEventArgs e)
     {
-        var grid = new Grid { ColumnDefinitions = CreateModListColumns(), Margin = new(4, 2), MinHeight = 34 };
-        rowGrids.Add(new(grid));
-        var enabled = new CheckBox { IsChecked = row.Enabled, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        AutomationProperties.SetName(enabled, $"Enable {row.Name}");
-        enabled.Click += async (_, _) => { enabled.IsChecked = row.Enabled; SelectRowIfNeeded(row); await ChangeEnabledAsync(!row.Enabled); };
-        var handle = new TextBlock { Text = "☰", FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Cursor = new Cursor(StandardCursorType.SizeAll) };
-        AutomationProperties.SetName(handle, $"Drag {row.Name}");
-        ToolTip.SetTip(handle, vm.CanDrag ? "Drag this handle; drop on the upper or lower half of another row." : "Drag disabled while filtering");
-        handle.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
-            dragStart = e.GetPosition(handle); dragArmed = true; dragPress = e; SelectRowIfNeeded(row);
-            e.Pointer.Capture(handle); e.Handled = true;
-        };
-        handle.PointerMoved += async (_, e) =>
-        {
-            if (!dragArmed || !vm.CanDrag || !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
-            var delta = e.GetPosition(handle) - dragStart; if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 5) return;
-            dragArmed = false;
-            var press = dragPress; dragPress = null;
-            e.Pointer.Capture(null);
-            if (press is null) return;
-            var data = new DataTransfer(); data.Add(DataTransferItem.CreateText(string.Join('\n', SelectedIds())));
-            await DragDrop.DoDragDropAsync(press, data, DragDropEffects.Move);
-        };
-        handle.PointerReleased += (_, e) => { dragArmed = false; dragPress = null; e.Pointer.Capture(null); };
-        Add(grid, enabled, 0); Add(grid, handle, 1); Add(grid, Text(row.DisplayPriority.ToString(), foreground: Parchment), 2); Add(grid, Text(row.Name, FontWeight.SemiBold), 3);
-        Add(grid, Text(row.LogicalId), 4); Add(grid, Text(row.Source, foreground: row.IsWorkshop ? Workshop : Parchment), 5); Add(grid, Text(row.Version), 6);
-        Add(grid, Text(row.Compatibility, foreground: Moss), 7); Add(grid, Text(row.State, foreground: StateAccent(row.State)), 8); Add(grid, Text(row.SeverityText, foreground: ConflictAccent(row.HighestSeverity)), 9);
-        AddRowColumnSeparators(grid);
+        if (dragPointer is not null || !vm.VisibleRows.Contains(row) ||
+            !e.GetCurrentPoint(list).Properties.IsLeftButtonPressed) return;
+        dragScrollViewer = list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        dragViewport = dragScrollViewer?.GetVisualDescendants().OfType<ScrollContentPresenter>().FirstOrDefault();
+        if (dragViewport is null) return;
 
-        var dropSurface = new Border
-        {
-            Background = new SolidColorBrush(row.Position % 2 == 0 ? Color.FromArgb(58, 82, 62, 42) : Color.FromArgb(36, 58, 72, 45)),
-            BorderBrush = Brushes.Gold,
-            BorderThickness = new(0),
-            Child = grid
-        };
-        AutomationProperties.SetName(dropSurface, $"Drop target {row.Name}");
-        DragDrop.SetAllowDrop(dropSurface, true);
-        dropSurface.AddHandler(DragDrop.DragOverEvent, (_, e) =>
-        {
-            if (vm.CanDrag && e.DataTransfer.TryGetText() is not null)
-            {
-                e.DragEffects = DragDropEffects.Move;
-                SetDropIndicator(dropSurface, e.GetPosition(dropSurface).Y < dropSurface.Bounds.Height / 2);
-            }
-            else
-            {
-                e.DragEffects = DragDropEffects.None;
-                ClearDropIndicator(dropSurface);
-            }
-            e.Handled = true;
-        }, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
-        dropSurface.AddHandler(DragDrop.DragLeaveEvent, (_, e) =>
-        {
-            ClearDropIndicator(dropSurface); e.Handled = true;
-        }, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
-        dropSurface.AddHandler(DragDrop.DropEvent, (_, e) =>
-        {
-            var before = e.GetPosition(dropSurface).Y < dropSurface.Bounds.Height / 2;
-            ClearDropIndicator(dropSurface);
-            if (!vm.CanDrag || e.DataTransfer.TryGetText() is not string raw) return;
-            var ids = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            if (before) vm.MoveBefore(ids, row.EntryId); else vm.MoveAfter(ids, row.EntryId);
-            UpdateUi(); Reselect(ids); e.Handled = true;
-        }, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
-        return dropSurface;
+        SelectRowIfNeeded(row);
+        dragIds = SelectedIds();
+        dragProfile = vm.CurrentProfile;
+        dragStart = e.GetPosition(dragViewport);
+        dragPointer = e.Pointer;
+        list.Focus();
+        e.Pointer.Capture(list);
+        e.Handled = true;
     }
 
-    private static void SetDropIndicator(Border surface, bool before) =>
-        surface.BorderThickness = before ? new(0, 2, 0, 0) : new(0, 0, 0, 2);
+    private void MoveRowDrag(PointerEventArgs e)
+    {
+        if (e.Pointer != dragPointer || dragViewport is null) return;
+        dragLocation = e.GetPosition(dragViewport);
+        if (!dragging)
+        {
+            var delta = dragLocation - dragStart;
+            if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 5) return;
+            dragging = true;
+        }
 
-    private static void ClearDropIndicator(Border surface) => surface.BorderThickness = new(0);
+        UpdateRowDropTarget();
+        UpdateDragScrollTimer();
+        e.Handled = true;
+    }
+
+    private void FinishRowDrag(PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != dragPointer || dragViewport is null) return;
+        dragLocation = e.GetPosition(dragViewport);
+        if (dragging) UpdateRowDropTarget();
+        var target = dragTarget;
+        var before = dragBefore;
+        var ids = dragIds;
+        StopRowDrag();
+        if (target is not null)
+        {
+            if (before) vm.MoveBefore(ids, target);
+            else vm.MoveAfter(ids, target);
+            Reselect(ids);
+        }
+        e.Handled = true;
+    }
+
+    private bool CanDropAtPointer() => dragging && ReferenceEquals(dragProfile, vm.CurrentProfile) &&
+        dragViewport is not null && new Rect(dragViewport.Bounds.Size).Contains(dragLocation);
+
+    private double DragScrollDelta() => CanDropAtPointer()
+        ? ModListDragGeometry.ScrollDelta(dragLocation.Y, dragViewport!.Bounds.Height)
+        : 0;
+
+    private void UpdateDragScrollTimer()
+    {
+        if (DragScrollDelta() == 0) dragScrollTimer.Stop();
+        else if (!dragScrollTimer.IsEnabled) dragScrollTimer.Start();
+    }
+
+    private void ScrollDuringRowDrag()
+    {
+        var delta = DragScrollDelta();
+        if (delta == 0 || dragScrollViewer is null)
+        {
+            dragScrollTimer.Stop();
+            return;
+        }
+
+        var offset = dragScrollViewer.Offset;
+        var next = Math.Clamp(offset.Y + delta, 0, dragScrollViewer.ScrollBarMaximum.Y);
+        if (next == offset.Y)
+        {
+            dragScrollTimer.Stop();
+            return;
+        }
+
+        dragScrollViewer.Offset = new Vector(offset.X, next);
+        // LayoutUpdated re-evaluates the target after the virtualizing panel realizes new rows.
+    }
+
+    private void UpdateRowDropTarget()
+    {
+        Border? indicator = null;
+        dragTarget = null;
+        var before = false;
+        if (CanDropAtPointer())
+            foreach (var container in list.GetVisualDescendants().OfType<ListBoxItem>())
+            {
+                var view = container.GetVisualDescendants().OfType<ModListRow>().FirstOrDefault();
+                if (view?.Row is not { } row || !ReferenceEquals(container.Content, row) || dragIds.Contains(row.EntryId) ||
+                    container.TranslatePoint(default, dragViewport!) is not { } origin ||
+                    ModListDragGeometry.BeforeRow(dragLocation.Y, origin.Y, container.Bounds.Height) is not { } insertBefore)
+                    continue;
+                indicator = view.DropIndicator;
+                dragTarget = row.EntryId;
+                before = insertBefore;
+                break;
+            }
+
+        if (ReferenceEquals(indicator, dragIndicator) && before == dragBefore &&
+            (indicator is null || indicator.BorderThickness != new Thickness(0))) return;
+        if (dragIndicator is not null) dragIndicator.BorderThickness = new(0);
+        dragIndicator = indicator;
+        dragBefore = before;
+        if (indicator is not null) indicator.BorderThickness = before ? new(0, 2, 0, 0) : new(0, 0, 0, 2);
+    }
+
+    private void StopRowDrag()
+    {
+        var pointer = dragPointer;
+        dragPointer = null;
+        dragging = false;
+        dragIds = [];
+        dragProfile = null;
+        dragScrollTimer.Stop();
+        UpdateRowDropTarget();
+        dragScrollViewer = null;
+        dragViewport = null;
+        if (pointer?.Captured == list) pointer.Capture(null);
+    }
 
     private async void OpenProfileManager(object? sender, RoutedEventArgs e)
     {
@@ -572,8 +665,7 @@ public sealed class MainWindow : Window
                 }
             })
         };
-        profileList.Bind(SelectingItemsControl.SelectedItemProperty, new Binding(nameof(vm.SelectedProfile)) { Mode = BindingMode.TwoWay });
-        profileList.SelectedItem = vm.SelectedProfile;
+        BindProfileSelection(profileList);
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
         actions.Children.Add(Button("New", async (_, _) => await NewProfileAsync(manager), "Create a profile"));
         actions.Children.Add(Button("Duplicate", async (_, _) => await DuplicateProfileAsync(manager), "Duplicate the selected profile"));
@@ -849,12 +941,6 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void CheckConflicts(object? sender, RoutedEventArgs e)
-    {
-        vm.CheckConflicts();
-        UpdateUi();
-        detailsTabs.SelectedIndex = 1;
-    }
 
     private async void LaunchSongsOfSyx(object? sender, RoutedEventArgs e)
     {
@@ -870,7 +956,8 @@ public sealed class MainWindow : Window
             {
                 var preview = vm.CreateApplyPreview();
                 var developerMode = preferences.Load().LauncherDeveloperMode;
-                if (preview.CurrentSha256 != preview.ProposedSha256 && !await ConfirmAndApplyAsync(preview, false, developerMode)) return;
+                if ((!preview.CanApplyTechnically || preview.CurrentSha256 != preview.ProposedSha256) &&
+                    !await ConfirmAndApplyAsync(preview, false, developerMode)) return;
                 await StartGameAsync(GameLaunchRoute.DirectGame, true);
             }
             else if (action == LauncherLaunchAction.LaunchCurrentOfficialState)
@@ -1187,6 +1274,7 @@ public sealed class MainWindow : Window
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Source is TextBox) return;
         var control = e.KeyModifiers.HasFlag(KeyModifiers.Control); var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt); var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         if (control && e.Key == Key.S) Save();
         else if (control && e.Key == Key.Z && !shift) { vm.Undo(); UpdateUi(); Reselect(vm.LastEditSelection); }
@@ -1296,18 +1384,7 @@ public sealed class MainWindow : Window
         var selected = SelectedRows(); selectedCount.Text = $"{selected.Count} selected";
         var row = selected.FirstOrDefault();
         var relevantConflicts = ConflictsForRows(selected);
-        conflictList.ItemsSource = relevantConflicts;
-        var issues = relevantConflicts.Count(x => x.Severity is Severity.Blocking or Severity.High or Severity.Medium);
-        var notes = relevantConflicts.Count - issues;
-        conflictContext.Text = selected.Count switch
-        {
-            0 => $"Active profile compatibility — {issues} issue(s), {notes} note(s).",
-            1 => $"{row!.Name} compatibility — {issues} issue(s), {notes} note(s).",
-            _ => $"{selected.Count} selected mods — {issues} issue(s), {notes} note(s)."
-        };
-        conflictContext.Foreground = relevantConflicts.Any(x => x.Severity is Severity.Blocking or Severity.High)
-            ? Brushes.IndianRed
-            : relevantConflicts.Any(x => x.Severity == Severity.Medium) ? Brushes.DarkOrange : Moss;
+        UpdateFindingList(selected);
         details.Content = row is null
             ? new TextBlock { Text = "Select a mod to inspect its information, dependencies, profile notes, and compatibility.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }
             : BuildDetailsView(row, relevantConflicts);
@@ -1524,16 +1601,17 @@ public sealed class MainWindow : Window
         var content = new StackPanel { Spacing = 5 };
         content.Children.Add(new TextBlock
         {
-            Text = $"{kind}  ·  {ConflictCategoryLabel(conflict.Category)}",
+            Text = $"{kind} | {ConflictCategoryLabel(conflict.Category)} | {conflict.Confidence} confidence",
             FontWeight = FontWeight.Bold,
             Foreground = accent,
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock { Text = conflict.Target, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-        if (conflict.InvolvedMods.Count > 1)
+        if (conflict.InvolvedMods.Count > 0)
             content.Children.Add(new TextBlock
             {
-                Text = $"Mods: {string.Join(", ", conflict.InvolvedMods.Select(DisplayIdentity))}",
+                Text = "Mods: " + string.Join(", ", conflict.InvolvedMods.Take(6).Select(DisplayIdentity)) +
+                       (conflict.InvolvedMods.Count > 6 ? $" and {conflict.InvolvedMods.Count - 6} more" : ""),
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.82
             });
@@ -1552,6 +1630,7 @@ public sealed class MainWindow : Window
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = accent
             });
+        AppendFindingDetails(content, conflict);
         return new Border
         {
             Margin = new(4),
@@ -1587,7 +1666,7 @@ public sealed class MainWindow : Window
         launchButton.IsEnabled = vm.LaunchEnabled;
         ToolTip.SetTip(launchButton, vm.LaunchExplanation);
         saveButton.Content = vm.IsDirty ? "Save ●" : "Save"; undoButton.IsEnabled = vm.CanUndo; redoButton.IsEnabled = vm.CanRedo;
-        status.Text = vm.Status; progress.IsVisible = vm.IsBusy; progress.Value = vm.Progress;
+        UpdateStatus();
         conflictSummary.Text = $"Compatibility: {vm.CompatibilityIssueCount} issues · {vm.CompatibilityNoteCount} notes";
         conflictSummary.Foreground = vm.BlockingConflictCount > 0 ? Brushes.IndianRed : vm.CompatibilityIssueCount > 0 ? Brushes.DarkOrange : Moss;
         backupList.ItemsSource = vm.Backups;

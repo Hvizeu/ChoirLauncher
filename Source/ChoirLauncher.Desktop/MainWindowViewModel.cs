@@ -19,6 +19,9 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly LauncherUpdatePreferencesStore updatePreferences;
     private readonly LauncherUpdateService updateService;
     private readonly ApplicationLog log;
+    private readonly CompatibilityScanService compatibilityService = new();
+    private ScanReport? latestCompatibility;
+    private CancellationTokenSource? compatibilityCancellation;
     private readonly IGameLaunchService? gameLaunchServiceOverride;
     private readonly SemaphoreSlim launchGate = new(1, 1);
     private SongsOfSyxEnvironment environment = null!;
@@ -36,6 +39,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private double progress;
     private ManagerProfile? selectedProfile;
     private CancellationTokenSource? refreshCancellation;
+    private (ApplyPreview Preview, ManagerProfile Profile, IReadOnlyList<Conflict> Findings)? pendingApply;
 
     public MainWindowViewModel(string? storageOverride = null, IGameLaunchService? gameLaunchServiceOverride = null, IUpdateReleaseClient? updateClient = null)
     {
@@ -49,9 +53,12 @@ public sealed class MainWindowViewModel : ObservableObject
     }
 
     public ObservableCollection<ManagerProfile> Profiles { get; } = [];
-    public ObservableCollection<ModRowViewModel> Rows { get; } = [];
-    public ObservableCollection<ModRowViewModel> VisibleRows { get; } = [];
+    public IReadOnlyList<ModRowViewModel> Rows { get; private set; } = [];
+    public IReadOnlyList<ModRowViewModel> VisibleRows { get; private set; } = [];
     public IReadOnlyList<Conflict> Conflicts => conflicts;
+    public CompatibilityAnalysisDetails? CompatibilityAnalysis => latestCompatibility?.Analysis;
+    public IReadOnlyList<ProfileOrderRule> OrderRules => CurrentProfile?.OrderRules ?? [];
+    public AdvancedOrderProposal? AdvancedProposal => CompatibilityAnalysis?.ProposedOrder;
     public IReadOnlyList<ConfigurationBackup> Backups => new ConfigurationBackupStore(storage.Backups).List();
     public ManagerStoragePaths StoragePaths => storage;
     public SongsOfSyxEnvironment Environment => environment;
@@ -64,8 +71,6 @@ public sealed class MainWindowViewModel : ObservableObject
     public string PriorityHelp => ModPriorityOrder.UserFacingRule;
     public string LaunchExplanation => "Launch Songs of Syx through the verified direct-game route, apply this profile before launching, or open the official launcher. ChoirLauncher never changes the official mod state without a separate preview and confirmation.";
     public bool LaunchEnabled => true;
-    public bool IsFiltering => !string.IsNullOrWhiteSpace(SearchText) || Filter != "All";
-    public bool CanDrag => !IsFiltering;
     public bool CanUndo => editor?.CanUndo ?? false;
     public bool CanRedo => editor?.CanRedo ?? false;
     public IReadOnlyList<string> LastEditSelection => editor?.CurrentSelection ?? [];
@@ -85,13 +90,13 @@ public sealed class MainWindowViewModel : ObservableObject
     public string SearchText
     {
         get => searchText;
-        set { if (Set(ref searchText, value)) { ApplyFilter(); Raise(nameof(IsFiltering)); Raise(nameof(CanDrag)); } }
+        set { if (Set(ref searchText, value)) ApplyFilter(); }
     }
 
     public string Filter
     {
         get => filter;
-        set { if (Set(ref filter, value)) { ApplyFilter(); Raise(nameof(IsFiltering)); Raise(nameof(CanDrag)); } }
+        set { if (Set(ref filter, value)) ApplyFilter(); }
     }
 
     public string Status { get => status; private set => Set(ref status, value); }
@@ -168,8 +173,9 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public async Task RefreshInstallationsAsync(bool initial = false)
     {
-        refreshCancellation?.Cancel();
-        refreshCancellation = new();
+        if (IsBusy) return;
+        using var operation = new CancellationTokenSource();
+        refreshCancellation = operation;
         var token = refreshCancellation.Token;
         var automaticallyAdded = 0;
         IsBusy = true; Progress = 0.05; Status = "Discovering Songs of Syx environment…";
@@ -193,62 +199,128 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 Profiles.Clear();
                 var loadedProfiles = repository.LoadAll();
-                DefaultProfilePolicy.Ensure(repository, loadedProfiles, scan);
-                var reconciliations = ReconcileStoredProfiles();
-                automaticallyAdded = reconciliations.Sum(x => x.AddedEntries.Count);
-                var defaultProfile = reconciliations.Select(x => x.Profile).First(DefaultProfilePolicy.IsDefault);
+                var defaultProfile = DefaultProfilePolicy.Ensure(repository, loadedProfiles, scan);
                 Profiles.Add(defaultProfile);
-                foreach (var profile in reconciliations.Select(x => x.Profile).Where(profile => !DefaultProfilePolicy.IsDefault(profile))) Profiles.Add(profile);
+                foreach (var profile in loadedProfiles.Where(x => !DefaultProfilePolicy.IsDefault(x))) Profiles.Add(profile);
                 var preferred = new DesktopPreferencesStore(storage).Load().LastProfileId;
                 SelectedProfile = Profiles.FirstOrDefault(x => x.ProfileId == preferred) ?? defaultProfile;
+                automaticallyAdded = (CurrentProfile?.Mods.Count ?? 0) - SelectedProfile.Mods.Count;
             }
             else if (editor is not null)
             {
-                var wasDirty = IsDirty;
-                var activeProfileId = editor.Current.ProfileId;
-                var reconciliations = ReconcileStoredProfiles();
-                automaticallyAdded = reconciliations.Sum(x => x.AddedEntries.Count);
-                for (var index = 0; index < Profiles.Count; index++)
-                {
-                    if (Profiles[index].ProfileId == activeProfileId) continue;
-                    var updated = reconciliations.FirstOrDefault(x => x.Profile.ProfileId == Profiles[index].ProfileId)?.Profile;
-                    if (updated is not null) Profiles[index] = updated;
-                }
-                var storedActive = reconciliations.FirstOrDefault(x => x.Profile.ProfileId == activeProfileId);
-                if (storedActive is not null)
-                {
-                    if (wasDirty)
-                    {
-                        var inMemory = ProfileInventoryReconciler.Reconcile(editor.Current, scan.Mods);
-                        editor.Append(inMemory.AddedEntries, "Automatically add newly installed mods");
-                    }
-                    else editor = new(storedActive.Profile);
-                    savedProfileText = ManagerProfileRepository.Serialize(storedActive.Profile);
-                }
+                automaticallyAdded = StageDiscoveredMods();
                 Recompute();
             }
             Progress = 1;
-            Status = automaticallyAdded == 0
-                ? $"Ready — {scan.Mods.Count} installations, {EnabledCount} enabled."
-                : $"Ready — {scan.Mods.Count} installations, {EnabledCount} enabled. Added {automaticallyAdded} new profile entr{(automaticallyAdded == 1 ? "y" : "ies")}.";
+            UpdateReadyStatus(automaticallyAdded);
             log.Write("INFO", "scan-complete", $"installations={scan.Mods.Count} enabled={EnabledCount} profile={CurrentProfile?.ProfileId} automaticallyAdded={automaticallyAdded}");
         }
         catch (OperationCanceledException) { Status = "Refresh cancelled."; log.Write("INFO", "scan-cancelled", "user cancellation"); }
         catch (Exception ex) { Status = "Refresh failed: " + ex.Message; log.Write("ERROR", "scan-failed", ex.Message); }
-        finally { IsBusy = false; Progress = 0; }
+        finally { refreshCancellation = null; IsBusy = false; Progress = 0; }
     }
 
-    public void CancelRefresh() => refreshCancellation?.Cancel();
-
-    public void CheckConflicts()
+    public void CancelRefresh()
     {
-        Recompute();
-        Status = conflicts.Count == 0
-            ? "Compatibility check complete — no issues or notes."
-            : $"Compatibility check complete — {CompatibilityIssueCount} issue(s), {CompatibilityNoteCount} note(s), {BlockingConflictCount} blocking.";
-        log.Write("INFO", "compatibility-check",
-            $"profile={CurrentProfile?.ProfileId ?? "none"} issues={CompatibilityIssueCount} notes={CompatibilityNoteCount} blocking={BlockingConflictCount}");
-        Raise(nameof(Status));
+        refreshCancellation?.Cancel();
+        compatibilityCancellation?.Cancel();
+    }
+
+    public async Task CheckConflictsAsync(CompatibilityScanMode mode, bool force = false)
+    {
+        if (IsBusy || scan is null || editor is null || resolved is null) return;
+        var profile = editor.Current;
+        var inventory = scan with { Mods = EffectiveInstallations(), EnabledOrder = resolved.EffectiveOfficialOrder };
+        var gameJar = environment.GameJarPath;
+        using var operation = new CancellationTokenSource();
+        compatibilityCancellation = operation;
+        IsBusy = true;
+        Status = "Starting compatibility scan...";
+        try
+        {
+            var progress = new Progress<CompatibilityScanProgress>(value =>
+            {
+                if (compatibilityCancellation != operation || operation.IsCancellationRequested) return;
+                Progress = value.Fraction;
+                Status = value.FindingsSoFar is { } count ? $"{value.Stage} ({count} findings so far)" : value.Stage;
+            });
+            var result = await Task.Run(() => compatibilityService.Scan(inventory, gameJar, mode, force, progress, operation.Token, profile.OrderRules),
+                operation.Token);
+            if (operation.IsCancellationRequested || !ReferenceEquals(profile, editor.Current))
+            {
+                Status = operation.IsCancellationRequested ? "Compatibility scan cancelled." :
+                    "The profile changed during the scan. Run it again for the current profile.";
+                return;
+            }
+
+            latestCompatibility = result;
+            conflicts = result.Conflicts;
+            graph = result.DependencyGraph;
+            RebuildRows();
+            Raise(nameof(CompatibilityAnalysis));
+            Status = $"{(mode == CompatibilityScanMode.Deep ? "Deep" : "Standard")} scan complete. " +
+                $"{CompatibilityIssueCount} issue(s), {CompatibilityNoteCount} note(s), {BlockingConflictCount} blocking.";
+            log.Write("INFO", "compatibility-scan-complete",
+                $"mode={mode} force={force} enabled={EnabledCount} findings={result.Conflicts.Count} proposedMoves={result.Analysis?.ProposedOrder?.Moves.Count ?? 0}");
+        }
+        catch (OperationCanceledException) { Status = "Compatibility scan cancelled."; }
+        catch (Exception ex)
+        {
+            log.Write("ERROR", "compatibility-scan-failed", ex.ToString());
+            Status = "Compatibility scan failed. See the launcher log for details.";
+        }
+        finally
+        {
+            compatibilityCancellation = null;
+            IsBusy = false;
+            Progress = 0;
+        }
+    }
+
+    public IReadOnlyList<SuggestedOrderChange> PreviewAdvancedOrder(AdvancedOrderProposal proposal)
+    {
+        var entries = AdvancedEntryOrder(proposal);
+        if (entries is null) return [];
+        var profile = RequireProfile();
+        var clone = new ProfileEditorSession(profile);
+        clone.ApplySuggestedEntryOrder(entries);
+        var positions = clone.Current.Mods.Select((entry, index) => (entry.EntryId, index))
+            .ToDictionary(x => x.EntryId, x => x.index, StringComparer.Ordinal);
+        var reasons = proposal.Moves.ToDictionary(x => x.InstallationId, StringComparer.Ordinal);
+        return resolved!.Entries.Select((item, index) =>
+            new SuggestedOrderChange(item.Entry.EntryId, item.Installation?.Metadata.Name ?? item.Entry.LogicalModId,
+                item.Installation?.LogicalModId ?? item.Entry.LogicalModId, index, positions[item.Entry.EntryId],
+                item.Installation is { } mod && reasons.TryGetValue(mod.InstallationId, out var move)
+                    ? move.Reason : "Shifted with the enabled order."))
+            .Where(x => x.OldPosition != x.NewPosition).ToArray();
+    }
+
+    public void SetOrderRules(IReadOnlyList<ProfileOrderRule> rules)
+    {
+        CompatibilityScanService.ValidateOrderRules(EffectiveInstallations(), rules);
+        if (editor?.SetOrderRules(rules) != true) return;
+        AfterEdit();
+        Status = "Profile ordering rules updated. Run Deep Scan to preview their effect.";
+    }
+
+    public bool AcceptAdvancedOrder(AdvancedOrderProposal proposal)
+    {
+        if (!proposal.CanApply || AdvancedEntryOrder(proposal) is not { } entries ||
+            editor?.ApplySuggestedEntryOrder(entries) != true) return false;
+        AfterEdit();
+        Status = "Advanced order applied to the profile. Save to keep the changes.";
+        return true;
+    }
+
+    private IReadOnlyList<string>? AdvancedEntryOrder(AdvancedOrderProposal proposal)
+    {
+        if (!ReferenceEquals(proposal, AdvancedProposal) || resolved is null) return null;
+        var enabled = resolved.Entries.Where(x => x.Entry.Enabled).ToArray();
+        if (enabled.Any(x => x.Status != ProfileResolutionStatus.Resolved)) return null;
+        var groups = enabled.GroupBy(x => x.Installation!.InstallationId, StringComparer.Ordinal).ToArray();
+        if (groups.Any(x => x.Count() != 1) || groups.Length != proposal.ProposedLowToHigh.Count) return null;
+        var byId = groups.ToDictionary(x => x.Key, x => x.Single().Entry.EntryId, StringComparer.Ordinal);
+        return proposal.ProposedLowToHigh.All(byId.ContainsKey) ? proposal.ProposedLowToHigh.Select(x => byId[x]).ToArray() : null;
     }
 
     public string ExportCompatibilityReport(string path)
@@ -264,7 +336,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public ManagerProfile CreateFromOfficial(string id, string name)
     {
         EnsureScan();
-        return AddAndSelect(ProfileFactory.FromOfficialState(id, name, scan!));
+        return AddAndSelect(ProfileFactory.FromOfficialOrder(id, name, scan!, ReadOfficialSettings().EnabledMods));
     }
 
     public ManagerProfile CreateFromAll(string id, string name, bool preserveEnabled) { EnsureScan(); return AddAndSelect(ProfileFactory.FromAllInstalled(id, name, scan!, preserveEnabled)); }
@@ -328,12 +400,25 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void Toggle(IReadOnlyCollection<string> ids) { if (editor?.ToggleEnabled(ids) == true) AfterEdit(); }
     public void SetEnabled(IReadOnlyCollection<string> ids, bool enabled) { if (editor?.SetEnabled(ids, enabled, enabled ? "Enable selection" : "Disable selection") == true) AfterEdit(); }
-    public void MoveBefore(IReadOnlyCollection<string> ids, string target) { if (!CanDrag) return; if (editor?.MoveBefore(ids, target) == true) AfterEdit(); }
-    public void MoveAfter(IReadOnlyCollection<string> ids, string target) { if (!CanDrag) return; if (editor?.MoveAfter(ids, target) == true) AfterEdit(); }
-    public void MoveUp(IReadOnlyCollection<string> ids) { if (editor?.MoveUp(ids) == true) AfterEdit(); }
-    public void MoveDown(IReadOnlyCollection<string> ids) { if (editor?.MoveDown(ids) == true) AfterEdit(); }
-    public void MoveTop(IReadOnlyCollection<string> ids) { if (editor?.MoveToTop(ids) == true) AfterEdit(); }
-    public void MoveBottom(IReadOnlyCollection<string> ids) { if (editor?.MoveToBottom(ids) == true) AfterEdit(); }
+    public void MoveToPriority(string entryId, string? text)
+    {
+        if (!ModPriorityOrder.TryParsePosition(text, TotalCount, out var position))
+        {
+            Status = $"Enter a whole-number priority from 1 to {TotalCount}.";
+            return;
+        }
+
+        Reorder(() => editor?.MoveToPosition(entryId, position) == true);
+    }
+
+    public void MoveBefore(IReadOnlyCollection<string> ids, string target) =>
+        Reorder(() => editor?.MoveBefore(ids, target) == true);
+    public void MoveAfter(IReadOnlyCollection<string> ids, string target) =>
+        Reorder(() => editor?.MoveAfter(ids, target) == true);
+    public void MoveUp(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveUp(ids) == true);
+    public void MoveDown(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveDown(ids) == true);
+    public void MoveTop(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveToTop(ids) == true);
+    public void MoveBottom(IReadOnlyCollection<string> ids) => Reorder(() => editor?.MoveToBottom(ids) == true);
     public void Remove(IReadOnlyCollection<string> ids) { if (editor?.Remove(ids) == true) AfterEdit(); }
     public void RestoreRemoved(IReadOnlyCollection<string> ids) { if (editor?.RestoreRemoved(ids) == true) AfterEdit(); }
     public void Relink(string entryId, ModInstallation installation) { if (editor?.Relink(entryId, installation) == true) AfterEdit(); }
@@ -379,15 +464,14 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public OfficialStateComparison CompareOfficial()
     {
-        var text = File.ReadAllText(environment.LauncherSettingsPath);
-        return OfficialStateComparer.Compare(resolved ?? throw new InvalidOperationException("Profile is not resolved."), LauncherSettingsDocument.Parse(text), scan?.Mods ?? []);
+        return OfficialStateComparer.Compare(resolved ?? throw new InvalidOperationException("Profile is not resolved."), ReadOfficialSettings(), scan?.Mods ?? []);
     }
 
     public ManagerProfile ReplaceCurrentWithOfficial()
     {
         EnsureScan();
         var current = RequireProfile();
-        var official = ProfileFactory.FromOfficialState(current.ProfileId, current.DisplayName, scan!);
+        var official = ProfileFactory.FromOfficialOrder(current.ProfileId, current.DisplayName, scan!, ReadOfficialSettings().EnabledMods);
         if (editor?.ReplaceMods(official.Mods, "Replace current profile with official state") == true) AfterEdit();
         return RequireProfile();
     }
@@ -400,22 +484,44 @@ public sealed class MainWindowViewModel : ObservableObject
         return reconciliation.AddedEntries.Count;
     }
 
-    public ApplyPreview CreateApplyPreview() => ApplyPreviewService.Create(environment.LauncherSettingsPath, resolved ?? throw new InvalidOperationException("Profile is not resolved."), conflicts, storage.Backups);
+    private LauncherSettingsDocument ReadOfficialSettings() =>
+        LauncherSettingsDocument.Parse(File.ReadAllText(RequireEnvironment().LauncherSettingsPath));
+
+    public ApplyPreview CreateApplyPreview()
+    {
+        var profile = RequireProfile();
+        var preview = ApplyPreviewService.Create(environment.LauncherSettingsPath,
+            resolved ?? throw new InvalidOperationException("Profile is not resolved."), conflicts, storage.Backups);
+        pendingApply = (preview, profile, conflicts);
+        return preview;
+    }
     public string CreateCompatibilityWarning(ApplyPreview preview) => CompatibilityWarningFormatter.Format(preview.CompatibilityFindings, scan?.Mods ?? []);
 
     public async Task<ApplyResult> ApplyAsync(ApplyPreview preview, string? acknowledgement, CancellationToken token = default)
     {
-        if (preview.RequiresCompatibilityAcknowledgement && acknowledgement == preview.ConflictSignature)
-        {
-            editor?.Acknowledge(preview.ConflictSignature, $"Accepted {preview.CompatibilityFindings.Count} compatibility warning(s). See the conflict report for details.");
-            Recompute();
-        }
+        if (pendingApply is not { } pending || !ReferenceEquals(preview, pending.Preview) ||
+            !ReferenceEquals(CurrentProfile, pending.Profile) || !ReferenceEquals(conflicts, pending.Findings))
+            return new(false, false, false, null, null, ["The active profile or findings changed after preview. Preview again."]);
+        pendingApply = null;
         var writer = CreateWriter();
         var result = await writer.ApplyAsync(preview, acknowledgement, token);
-        if (result.Success && result.BackupId is not null && result.FinalSha256 is not null)
+        if (result.Success && result.BackupId is not null && result.FinalSha256 is not null &&
+            ReferenceEquals(CurrentProfile, pending.Profile))
         {
-            var updated = RequireProfile() with { LastSuccessfulApplication = new(DateTimeOffset.UtcNow, result.FinalSha256, result.BackupId, BuildInfo.BuildId), ModifiedUtc = DateTimeOffset.UtcNow };
-            editor = new(updated); SaveCurrent();
+            var appliedUtc = DateTimeOffset.UtcNow;
+            var warnings = pending.Profile.AcknowledgedWarnings;
+            if (preview.RequiresCompatibilityAcknowledgement && acknowledgement == preview.ConflictSignature)
+                warnings = warnings.Append(new(preview.ConflictSignature, appliedUtc,
+                    $"Accepted {preview.CompatibilityFindings.Count} compatibility warning(s).")).ToArray();
+            var updated = pending.Profile with
+            {
+                AcknowledgedWarnings = warnings,
+                LastSuccessfulApplication = new(appliedUtc, result.FinalSha256, result.BackupId, BuildInfo.BuildId),
+                ModifiedUtc = appliedUtc
+            };
+            editor = new(updated);
+            resolved = resolved! with { Profile = updated };
+            SaveCurrent();
         }
         Status = result.Success ? "Profile applied and verified." : string.Join(" ", result.Diagnostics);
         log.Write(result.Success ? "INFO" : "ERROR", "apply", $"success={result.Success} profile={preview.ProfileId} backup={result.BackupId ?? "none"} hash={result.FinalSha256 ?? "none"} diagnostics={string.Join(" | ", result.Diagnostics)}");
@@ -431,6 +537,7 @@ public sealed class MainWindowViewModel : ObservableObject
             IsBusy = true;
             Status = route == GameLaunchRoute.DirectGame ? "Verifying and launching Songs of Syx…" : "Verifying and opening the official launcher…";
             var currentEnvironment = RequireEnvironment();
+            var profileAtStart = CurrentProfile;
             var service = gameLaunchServiceOverride ?? new GameLaunchService(
                 new SongsOfSyxGameLaunchTargetResolver(),
                 new SongsOfSyxProcessInspector(currentEnvironment.GameRoot),
@@ -439,10 +546,12 @@ public sealed class MainWindowViewModel : ObservableObject
                 new JavaAgentLaunchCoordinator(new JavaAgentTrustStore(storage)),
                 new SongsOfSyxAssetCacheInvalidator());
             var result = await Task.Run(() => service.Launch(currentEnvironment, route), token);
-            if (result.Success && recordProfile && editor is not null)
+            if (result.Success && recordProfile && profileAtStart is not null && ReferenceEquals(CurrentProfile, profileAtStart))
             {
-                var updated = editor.Current with { LastSuccessfulLaunchUtc = DateTimeOffset.UtcNow, ModifiedUtc = DateTimeOffset.UtcNow };
+                var launchedUtc = DateTimeOffset.UtcNow;
+                var updated = profileAtStart with { LastSuccessfulLaunchUtc = launchedUtc, ModifiedUtc = launchedUtc };
                 editor = new(updated);
+                resolved = resolved! with { Profile = updated };
                 SaveCurrent();
             }
             Status = result.Success
@@ -495,13 +604,38 @@ public sealed class MainWindowViewModel : ObservableObject
     private void SelectProfile(ManagerProfile profile)
     {
         var latest = repository.Load(profile.ProfileId);
-        if (scan is not null)
-        {
-            var reconciliation = ProfileInventoryReconciler.Reconcile(latest, scan.Mods);
-            latest = reconciliation.Profile;
-            if (reconciliation.AddedEntries.Count > 0) repository.Save(latest);
-        }
-        editor = new(latest); savedProfileText = ManagerProfileRepository.Serialize(latest); Recompute();
+        editor = new(latest);
+        savedProfileText = ManagerProfileRepository.Serialize(latest);
+        var additions = StageDiscoveredMods();
+        Recompute();
+        if (!IsBusy) UpdateReadyStatus(additions);
+    }
+
+    private void UpdateReadyStatus(int additions)
+    {
+        if (scan is null) return;
+        Status = $"Ready — {scan.Mods.Count} installations, {EnabledCount} enabled.";
+        if (additions > 0)
+            Status += $" Staged {additions} new disabled profile entr{(additions == 1 ? "y" : "ies")}.";
+    }
+
+    private int StageDiscoveredMods()
+    {
+        if (editor is null || scan is null) return 0;
+        var additions = ProfileInventoryReconciler.Reconcile(editor.Current, scan.Mods).AddedEntries;
+        editor.Append(additions, "Stage newly installed mods");
+        return additions.Count;
+    }
+
+    private void Reorder(Func<bool> move)
+    {
+        var before = DependencyGraphResolver.InvertedRequirements(EffectiveInstallations()).Select(x => x.Explanation).ToHashSet(StringComparer.Ordinal);
+        if (!move()) return;
+        AfterEdit();
+        var introduced = DependencyGraphResolver.InvertedRequirements(EffectiveInstallations()).Select(x => x.Explanation).Where(x => !before.Contains(x)).ToArray();
+        Status = introduced.Length == 0
+            ? "Mod priority updated."
+            : $"Load-order warning: {introduced[0]}" + (introduced.Length > 1 ? $" ({introduced.Length - 1} more)" : "");
     }
 
     private void AfterEdit() { Recompute(); RaiseState(); }
@@ -509,23 +643,33 @@ public sealed class MainWindowViewModel : ObservableObject
     private void Recompute()
     {
         if (scan is null || editor is null) return;
+        latestCompatibility = null;
         resolved = ProfileResolver.Resolve(editor.Current, scan.Mods);
         var effective = EffectiveInstallations();
         var enabled = effective.Where(x => x.Enabled).ToArray();
         graph = DependencyGraphResolver.Resolve(enabled);
         conflicts = ConflictAnalyzer.Analyze(effective, resolved.EffectiveOfficialOrder, BuildInfo.TargetGameMajor, scan.VanillaContent);
         orderSuggestion = OrderSuggester.Suggest(effective, resolved.EffectiveOfficialOrder, conflicts);
-        Rows.Clear();
+        RebuildRows();
+        Raise(nameof(CompatibilityAnalysis));
+    }
+
+    private void RebuildRows()
+    {
+        if (resolved is null || graph is null) return;
+        var severityByInstallation = conflicts.SelectMany(conflict => conflict.InvolvedMods.Select(id => (id, conflict.Severity)))
+            .GroupBy(x => x.id, StringComparer.Ordinal).ToDictionary(x => x.Key, x => (Severity?)x.Min(item => item.Severity), StringComparer.Ordinal);
+        var rows = new List<ModRowViewModel>(resolved.Entries.Count);
         for (var index = 0; index < resolved.Entries.Count; index++)
         {
             var item = resolved.Entries[index];
             var installationId = item.Installation?.InstallationId;
-            var severity = conflicts.Where(c => c.InvolvedMods.Contains(installationId ?? item.Entry.InstallationIdHint ?? item.Entry.EntryId, StringComparer.Ordinal))
-                .Select(c => (Severity?)c.Severity).OrderBy(x => x).FirstOrDefault();
+            var severity = severityByInstallation.GetValueOrDefault(installationId ?? item.Entry.InstallationIdHint ?? item.Entry.EntryId);
             var logicalModId = item.Installation?.LogicalModId ?? item.Entry.LogicalModId;
             var dependency = graph.Blockers.TryGetValue(logicalModId, out var blockers) ? string.Join("; ", blockers) : "OK";
-            Rows.Add(new() { EntryId = item.Entry.EntryId, Position = index, Entry = item.Entry, Resolution = item, HighestSeverity = severity, DependencyStatus = dependency, Enabled = item.Entry.Enabled });
+            rows.Add(new() { EntryId = item.Entry.EntryId, Position = index, Entry = item.Entry, Resolution = item, HighestSeverity = severity, DependencyStatus = dependency, Enabled = item.Entry.Enabled });
         }
+        Rows = rows;
         ApplyFilter();
         RaiseState();
     }
@@ -546,6 +690,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private ScanReport CreateCurrentCompatibilityReport()
     {
         EnsureScan();
+        if (latestCompatibility is not null) return latestCompatibility;
         if (resolved is null || graph is null) Recompute();
         var effective = EffectiveInstallations();
         var order = resolved?.EffectiveOfficialOrder ?? [];
@@ -557,7 +702,10 @@ public sealed class MainWindowViewModel : ObservableObject
             DependencyGraph = currentGraph,
             Conflicts = conflicts,
             SuggestedOrder = OrderSuggester.Suggest(effective, order, conflicts).FolderOrder,
-            ScannedAtUtc = DateTimeOffset.UtcNow
+            ScannedAtUtc = DateTimeOffset.UtcNow,
+            Analysis = new(CompatibilityScanMode.Standard, CompatibilityScanService.ScannerVersion,
+                ["Priority increases from the first to the last enabled profile entry."],
+                ["This report uses the current installation inventory. Run Deep Scan for supported value and production analysis."], [], null)
         };
     }
 
@@ -611,7 +759,8 @@ public sealed class MainWindowViewModel : ObservableObject
             "Incompatible" => source.Where(x => x.Compatibility != "V71"),
             _ => source
         };
-        VisibleRows.Clear(); foreach (var row in source) VisibleRows.Add(row);
+        VisibleRows = source.ToArray();
+        Raise(nameof(VisibleRows));
     }
 
     private void ReplaceProfileInList(ManagerProfile profile)
@@ -621,17 +770,9 @@ public sealed class MainWindowViewModel : ObservableObject
         selectedProfile = profile; Raise(nameof(SelectedProfile));
     }
 
-    private IReadOnlyList<ProfileInventoryReconciliation> ReconcileStoredProfiles()
-    {
-        EnsureScan();
-        var reconciliations = repository.LoadAll().Select(profile => ProfileInventoryReconciler.Reconcile(profile, scan!.Mods)).ToArray();
-        foreach (var reconciliation in reconciliations.Where(x => x.AddedEntries.Count > 0)) repository.Save(reconciliation.Profile);
-        return reconciliations;
-    }
-
     private ManagerProfile RequireProfile() => editor?.Current ?? throw new InvalidOperationException("No active profile.");
     private void EnsureScan() { if (scan is null) throw new InvalidOperationException("Installation scan is not ready."); }
-    private SongsOfSyxEnvironment RequireEnvironment() => environment ??= SongsOfSyxEnvironmentLocator.Locate();
+    private SongsOfSyxEnvironment RequireEnvironment() => environment ??= SongsOfSyxEnvironmentLocator.Locate(storage);
     private void RaiseState()
     {
         Raise(nameof(CurrentProfile)); Raise(nameof(RemovedProfileEntries)); Raise(nameof(CanUndo)); Raise(nameof(CanRedo)); Raise(nameof(IsDirty)); Raise(nameof(EnabledCount)); Raise(nameof(TotalCount)); Raise(nameof(BlockingConflictCount)); Raise(nameof(CompatibilityIssueCount)); Raise(nameof(CompatibilityNoteCount)); Raise(nameof(Conflicts));

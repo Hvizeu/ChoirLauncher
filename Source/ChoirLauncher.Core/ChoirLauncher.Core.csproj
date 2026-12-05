@@ -7,5 +7,8 @@
     <AssemblyName>ChoirLauncher.Core</AssemblyName>
     <RootNamespace>ChoirLauncher.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ChoirLauncher.Core.Tests" />
+  </ItemGroup>
 </Project>
 
