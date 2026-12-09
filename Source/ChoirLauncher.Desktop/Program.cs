@@ -23,8 +23,7 @@ internal static class Program
         catch (Exception ex)
         {
             RunLog?.UnhandledException(ex);
-            Console.Error.WriteLine("Choir Launcher closed after an unexpected error. See the launcher log.");
-            Environment.ExitCode = 1;
+            throw;
         }
     }
 

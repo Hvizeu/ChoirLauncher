@@ -285,7 +285,7 @@ public sealed class ModListLifecycleTests
     }
 
     [AvaloniaFact]
-    public async Task DiscoveryStagesDisabledEntriesWithoutResavingAnExistingProfile()
+    public async Task DiscoveryAddsDisabledEntriesAndSavesStoredProfiles()
     {
         using var fixture = new Fixture();
         var (vm, window, _) = await fixture.OpenAsync();
@@ -302,13 +302,16 @@ public sealed class ModListLifecycleTests
             var fresh = new MainWindowViewModel(vm.StoragePaths.Root);
             await fresh.InitializeAsync();
             Assert.Equal(126, fresh.CurrentProfile!.Mods.Count);
-            Assert.Equal(hash, Hashing.Sha256File(path));
-            await fresh.RefreshInstallationsAsync();
-            Assert.Equal(hash, Hashing.Sha256File(path));
-            Assert.Equal(126, fresh.CurrentProfile!.Mods.Count);
             Assert.False(fresh.CurrentProfile.Mods.Last().Enabled);
-            fresh.SaveCurrent();
+            Assert.False(fresh.IsDirty);
+            Assert.NotEqual(hash, Hashing.Sha256File(path));
+            var reconciledHash = Hashing.Sha256File(path);
+            await fresh.RefreshInstallationsAsync();
+            Assert.Equal(reconciledHash, Hashing.Sha256File(path));
+            Assert.Equal(126, fresh.CurrentProfile!.Mods.Count);
+            Assert.False(fresh.IsDirty);
             var saved = repository.Load(copy.ProfileId);
+            Assert.Equal(126, saved.Mods.Count);
             Assert.Equal(copy.Mods, saved.Mods.Take(copy.Mods.Count));
             Assert.Equal(rule, Assert.Single(saved.OrderRules));
             Assert.Equal(58, saved.Mods.Count(x => x.Enabled));

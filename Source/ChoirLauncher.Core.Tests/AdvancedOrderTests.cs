@@ -96,6 +96,15 @@ public sealed class AdvancedOrderTests
         Assert.False(AdvancedOrderOptimizer.Suggest(valid, [], CancellationToken.None).CanApply);
     }
 
+    [Fact]
+    public void SelfReferenceInLoadAfterIsNotACycle()
+    {
+        var graph = DependencyGraphResolver.Resolve([Mod("solo", 0, loadAfter: ["solo"]), Mod("other", 1)]);
+
+        Assert.Empty(graph.Cycles);
+        Assert.Equal(2, graph.DeterministicOrder.Count);
+    }
+
     private static ModInstallation Mod(string id, int priority, IReadOnlyList<DependencySpec>? required = null,
         IReadOnlyList<DependencySpec>? optional = null, IReadOnlyList<string>? loadAfter = null) =>
         new(id, id, id, ModSourceType.Local, id, "", "", new(id, "", "1.0.0", 71, 44, "", "", true, []),

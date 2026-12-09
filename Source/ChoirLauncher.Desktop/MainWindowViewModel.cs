@@ -173,7 +173,11 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public async Task RefreshInstallationsAsync(bool initial = false)
     {
-        if (IsBusy) return;
+        if (IsBusy)
+        {
+            Status = "Refresh skipped: launcher busy.";
+            return;
+        }
         using var operation = new CancellationTokenSource();
         refreshCancellation = operation;
         var token = refreshCancellation.Token;
@@ -199,16 +203,38 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 Profiles.Clear();
                 var loadedProfiles = repository.LoadAll();
-                var defaultProfile = DefaultProfilePolicy.Ensure(repository, loadedProfiles, scan);
+                DefaultProfilePolicy.Ensure(repository, loadedProfiles, scan);
+                var reconciliations = ReconcileStoredProfiles();
+                automaticallyAdded = reconciliations.Sum(x => x.AddedEntries.Count);
+                var defaultProfile = reconciliations.Select(x => x.Profile).First(DefaultProfilePolicy.IsDefault);
                 Profiles.Add(defaultProfile);
-                foreach (var profile in loadedProfiles.Where(x => !DefaultProfilePolicy.IsDefault(x))) Profiles.Add(profile);
+                foreach (var profile in reconciliations.Select(x => x.Profile).Where(profile => !DefaultProfilePolicy.IsDefault(profile))) Profiles.Add(profile);
                 var preferred = new DesktopPreferencesStore(storage).Load().LastProfileId;
                 SelectedProfile = Profiles.FirstOrDefault(x => x.ProfileId == preferred) ?? defaultProfile;
-                automaticallyAdded = (CurrentProfile?.Mods.Count ?? 0) - SelectedProfile.Mods.Count;
             }
             else if (editor is not null)
             {
-                automaticallyAdded = StageDiscoveredMods();
+                var wasDirty = IsDirty;
+                var activeProfileId = editor.Current.ProfileId;
+                var reconciliations = ReconcileStoredProfiles();
+                automaticallyAdded = reconciliations.Sum(x => x.AddedEntries.Count);
+                for (var index = 0; index < Profiles.Count; index++)
+                {
+                    if (Profiles[index].ProfileId == activeProfileId) continue;
+                    var updated = reconciliations.FirstOrDefault(x => x.Profile.ProfileId == Profiles[index].ProfileId)?.Profile;
+                    if (updated is not null) Profiles[index] = updated;
+                }
+                var storedActive = reconciliations.FirstOrDefault(x => x.Profile.ProfileId == activeProfileId);
+                if (storedActive is not null)
+                {
+                    if (wasDirty)
+                    {
+                        var inMemory = ProfileInventoryReconciler.Reconcile(editor.Current, scan.Mods);
+                        editor.Append(inMemory.AddedEntries, "Automatically add newly installed mods");
+                    }
+                    else editor = new(storedActive.Profile);
+                    savedProfileText = ManagerProfileRepository.Serialize(storedActive.Profile);
+                }
                 Recompute();
             }
             Progress = 1;
@@ -523,7 +549,11 @@ public sealed class MainWindowViewModel : ObservableObject
             resolved = resolved! with { Profile = updated };
             SaveCurrent();
         }
-        Status = result.Success ? "Profile applied and verified." : string.Join(" ", result.Diagnostics);
+        Status = !result.Success
+            ? string.Join(" ", result.Diagnostics)
+            : ReferenceEquals(CurrentProfile, pending.Profile) || result.BackupId is null || result.FinalSha256 is null
+                ? "Profile applied and verified."
+                : "Profile applied and verified, but it was edited during the apply, so the apply record was not saved. Apply again to record it.";
         log.Write(result.Success ? "INFO" : "ERROR", "apply", $"success={result.Success} profile={preview.ProfileId} backup={result.BackupId ?? "none"} hash={result.FinalSha256 ?? "none"} diagnostics={string.Join(" | ", result.Diagnostics)}");
         return result;
     }
@@ -604,9 +634,16 @@ public sealed class MainWindowViewModel : ObservableObject
     private void SelectProfile(ManagerProfile profile)
     {
         var latest = repository.Load(profile.ProfileId);
+        var additions = 0;
+        if (scan is not null)
+        {
+            var reconciliation = ProfileInventoryReconciler.Reconcile(latest, scan.Mods);
+            latest = reconciliation.Profile;
+            additions = reconciliation.AddedEntries.Count;
+            if (additions > 0) repository.Save(latest);
+        }
         editor = new(latest);
         savedProfileText = ManagerProfileRepository.Serialize(latest);
-        var additions = StageDiscoveredMods();
         Recompute();
         if (!IsBusy) UpdateReadyStatus(additions);
     }
@@ -616,15 +653,15 @@ public sealed class MainWindowViewModel : ObservableObject
         if (scan is null) return;
         Status = $"Ready — {scan.Mods.Count} installations, {EnabledCount} enabled.";
         if (additions > 0)
-            Status += $" Staged {additions} new disabled profile entr{(additions == 1 ? "y" : "ies")}.";
+            Status += $" Added {additions} new profile entr{(additions == 1 ? "y" : "ies")}.";
     }
 
-    private int StageDiscoveredMods()
+    private IReadOnlyList<ProfileInventoryReconciliation> ReconcileStoredProfiles()
     {
-        if (editor is null || scan is null) return 0;
-        var additions = ProfileInventoryReconciler.Reconcile(editor.Current, scan.Mods).AddedEntries;
-        editor.Append(additions, "Stage newly installed mods");
-        return additions.Count;
+        EnsureScan();
+        var reconciliations = repository.LoadAll().Select(profile => ProfileInventoryReconciler.Reconcile(profile, scan!.Mods)).ToArray();
+        foreach (var reconciliation in reconciliations.Where(x => x.AddedEntries.Count > 0)) repository.Save(reconciliation.Profile);
+        return reconciliations;
     }
 
     private void Reorder(Func<bool> move)

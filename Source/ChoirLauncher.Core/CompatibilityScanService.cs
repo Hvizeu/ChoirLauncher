@@ -14,14 +14,14 @@ public sealed class CompatibilityScanService
     private readonly Queue<string> cacheOrder = new();
     private readonly object cacheLock = new();
     private int cacheBytes;
-    private readonly Func<string?, string?> fingerprintGame;
+    private readonly Func<string?, CancellationToken, string?> fingerprintGame;
 
     public CompatibilityScanService() : this(ReadGameFingerprint) { }
 
-    internal CompatibilityScanService(Func<string?, string?> fingerprintGame) => this.fingerprintGame = fingerprintGame;
+    internal CompatibilityScanService(Func<string?, CancellationToken, string?> fingerprintGame) => this.fingerprintGame = fingerprintGame;
 
-    private static string? ReadGameFingerprint(string? path) =>
-        !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? Hashing.Sha256File(path) : null;
+    private static string? ReadGameFingerprint(string? path, CancellationToken token) =>
+        !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? Hashing.Sha256File(path, token) : null;
 
     private sealed record ParsedConfig(SyxValue.Object? Document, string? Error);
 
@@ -95,7 +95,7 @@ public sealed class CompatibilityScanService
         var gameHash = report.GameJarSha256;
         try
         {
-            gameHash = fingerprintGame(gameJarPath);
+            gameHash = fingerprintGame(gameJarPath, token);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -4,7 +4,7 @@ namespace ChoirLauncher.Core;
 
 internal static partial class CompatibilityReportPrivacy
 {
-    [GeneratedRegex("""(?i)(?<![\p{L}\p{N}])(?:[A-Z]:[\\/]|\\\\[^\\\s]+\\|/(?:home|Users|private|mnt|media|tmp|var)/)[^\r\n"'<>|]*""")]
+    [GeneratedRegex("""(?i)(?<![\p{L}\p{N}])(?:[A-Z]:[\\/]|\\\\[^\\\s]+\\|/(?:home|Users|private|mnt|media|tmp|var|root|opt|Volumes|run/media)/)[^\r\n"'<>|]*""")]
     private static partial Regex AbsolutePaths();
 
     public static ScanReport Redact(ScanReport report)
@@ -18,9 +18,13 @@ internal static partial class CompatibilityReportPrivacy
         {
             Mods = report.Mods.Select(m => m with
             {
+                FolderName = Clean(m.FolderName),
+                DataFiles = m.DataFiles.Select(f => f with { RelativePath = Clean(f.RelativePath) }).ToArray(),
+                StableIds = m.StableIds.Select(x => x with { EvidencePath = Clean(x.EvidencePath) }).ToArray(),
                 Metadata = m.Metadata with
                 {
                     Name = Clean(m.Metadata.Name),
+                    Version = Clean(m.Metadata.Version),
                     Description = Clean(m.Metadata.Description),
                     Author = Clean(m.Metadata.Author),
                     Information = Clean(m.Metadata.Information),
@@ -37,7 +41,14 @@ internal static partial class CompatibilityReportPrivacy
                     Optional = manifest.Optional.Select(d => d with { Constraint = Clean(d.Constraint) }).ToArray(),
                     Diagnostics = CleanAll(manifest.Diagnostics)
                 } : null,
-                Jars = m.Jars.Select(j => j with { Diagnostics = CleanAll(j.Diagnostics) }).ToArray()
+                Jars = m.Jars.Select(j => j with
+                {
+                    FileName = Clean(j.FileName),
+                    RelativePath = Optional(j.RelativePath),
+                    Classes = j.Classes.Select(c => c with { ClassName = Clean(c.ClassName), EntryPath = Clean(c.EntryPath) }).ToArray(),
+                    DescriptorEntries = CleanAll(j.DescriptorEntries),
+                    Diagnostics = CleanAll(j.Diagnostics)
+                }).ToArray()
             }).ToArray(),
             DependencyGraph = report.DependencyGraph with
             {
@@ -51,6 +62,8 @@ internal static partial class CompatibilityReportPrivacy
                 Evidence = CleanAll(x.Evidence),
                 Configuration = x.Configuration.Select(e => e with
                 {
+                    VirtualPath = Clean(e.VirtualPath),
+                    KeyPath = Clean(e.KeyPath),
                     Sources = e.Sources.Select(source => source with { Value = Optional(source.Value), RelativePath = Clean(source.RelativePath) }).ToArray(),
                     EffectiveValue = Optional(e.EffectiveValue)
                 }).ToArray()
@@ -60,6 +73,14 @@ internal static partial class CompatibilityReportPrivacy
             {
                 Assumptions = CleanAll(details.Assumptions),
                 Limitations = CleanAll(details.Limitations),
+                ProductionRecipes = details.ProductionRecipes.Select(r => r with
+                {
+                    VirtualPath = Clean(r.VirtualPath),
+                    KeyPath = Clean(r.KeyPath),
+                    Inputs = CleanAll(r.Inputs),
+                    Outputs = CleanAll(r.Outputs),
+                    OutputsWithExplicitAiRates = CleanAll(r.OutputsWithExplicitAiRates)
+                }).ToArray(),
                 ProposedOrder = details.ProposedOrder is { } order ? order with
                 {
                     Moves = order.Moves.Select(x => x with { ModName = Clean(x.ModName), Reason = Clean(x.Reason) }).ToArray(),

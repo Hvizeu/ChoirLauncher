@@ -78,9 +78,9 @@ public static class DependencyGraphResolver
                     foreach (var provider in providers.Where(x => x.LogicalModId != mod.LogicalModId))
                         edges[provider.LogicalModId].Add(mod.LogicalModId);
             foreach (var id in mod.Manifest?.LoadAfter ?? [])
-                if (byId.ContainsKey(id)) edges[id].Add(mod.LogicalModId);
+                if (id != mod.LogicalModId && byId.ContainsKey(id)) edges[id].Add(mod.LogicalModId);
             foreach (var id in mod.Manifest?.LoadBefore ?? [])
-                if (byId.ContainsKey(id)) edges[mod.LogicalModId].Add(id);
+                if (id != mod.LogicalModId && byId.ContainsKey(id)) edges[mod.LogicalModId].Add(id);
             foreach (var incompatible in mod.Manifest?.Incompatible ?? [])
                 if (byId.ContainsKey(incompatible)) errors.Add($"Incompatible mod active: {incompatible}.");
             if (errors.Count > 0) blockers[mod.LogicalModId] = errors;
@@ -534,10 +534,10 @@ public static class OrderSuggester
         foreach (var mod in byLogical.Values)
         {
             foreach (var before in mod.Manifest?.LoadAfter ?? [])
-                if (byLogical.ContainsKey(before) && edges[before].Add(mod.LogicalModId))
+                if (before != mod.LogicalModId && byLogical.ContainsKey(before) && edges[before].Add(mod.LogicalModId))
                     reasons[mod.LogicalModId].Add($"Declares that it loads after {before}.");
             foreach (var after in mod.Manifest?.LoadBefore ?? [])
-                if (byLogical.ContainsKey(after) && edges[mod.LogicalModId].Add(after))
+                if (after != mod.LogicalModId && byLogical.ContainsKey(after) && edges[mod.LogicalModId].Add(after))
                     reasons[mod.LogicalModId].Add($"Declares that it loads before {after}.");
         }
 

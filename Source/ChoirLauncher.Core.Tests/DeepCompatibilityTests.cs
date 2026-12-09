@@ -211,7 +211,7 @@ public sealed class DeepCompatibilityTests
         private readonly List<string> mods = [];
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "choir-compat-" + Guid.NewGuid().ToString("N"));
         public string Jar => Path.Combine(Root, "game", "SongsOfSyx.jar");
-        public CompatibilityScanService Service { get; } = new(_ => KnownGameBuildCatalog.V7144JarSha256);
+        public CompatibilityScanService Service { get; } = new((_, _) => KnownGameBuildCatalog.V7144JarSha256);
 
         public Fixture() => Vanilla();
 
