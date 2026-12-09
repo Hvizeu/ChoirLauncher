@@ -34,10 +34,12 @@ jobs:
         with:
           lfs: true
 
-      - name: Install .NET 8 SDK
+      - name: Install .NET build SDK and target runtime
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Verify tag matches product version
         shell: pwsh
@@ -120,9 +122,15 @@ jobs:
         shell: bash
         run: |
           cat > RELEASE_NOTES.md <<'EOF'
-          ChoirLauncher 0.3 RC7 fixes folder opening across Windows, Linux, and macOS. The selected mod's **Open Folder** action and all folder links in the game information window now use the native file manager for the current platform, pass paths without shell interpretation, and report missing openers or failed handoffs clearly.
+          ChoirLauncher 0.3 RC8 adds deeper compatibility analysis and faster load-order editing, contributed by [LupusSmoth](https://github.com/lupussmoth-netizen) in [#3](https://github.com/Hvizeu/ChoirLauncher/pull/3) and [#4](https://github.com/Hvizeu/ChoirLauncher/pull/4). Thank you!
 
-          RC7 also corrects the desktop display name to **Choir Launcher**. The Linux fix addresses [issue #2](https://github.com/Hvizeu/ChoirLauncher/issues/2); Linux and macOS packages are built and validated on native GitHub runners, but the folder-opening interaction still needs community runtime confirmation on those systems.
+          **Load-order editing:** type a priority number to move a mod straight to that position in the full profile, even while searching or filtering. Dragging near the top or bottom of the list now scrolls it, Escape cancels a drag, and long lists stay correct when searching, filtering or switching profiles.
+
+          **Compatibility analysis:** alongside the quick Standard scan, the new **Deep** and **Full Deep Rescan** modes compare supported configuration values, identifiers, resources, recipes and technologies, and read Java class signatures without loading any mod code. A suggested load order can be previewed with its improvements and regressions before you apply it, and the change can be undone. Findings export as JSON, HTML or Markdown reports with local paths redacted.
+
+          **Safer apply:** the launcher re-checks for a running game after taking the apply lock, and restores your original settings if an apply is cancelled partway through.
+
+          RC8 also keeps the RC7 behaviour of adding newly installed mods, disabled, to every saved profile automatically, shows startup failures instead of closing silently, and extends report redaction. Static analysis has version-specific limits and cannot predict every in-game interaction; see [ADVANCED_COMPATIBILITY.md](https://github.com/Hvizeu/ChoirLauncher/blob/main/docs/ADVANCED_COMPATIBILITY.md).
 
           Windows users should normally download the setup EXE. Linux users need the `linux-x64` archive. Apple Silicon Mac users need `osx-arm64`; Intel Mac users need `osx-x64`.
 

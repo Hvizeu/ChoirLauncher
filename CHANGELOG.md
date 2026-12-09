@@ -2,6 +2,43 @@
 
 All notable public changes will be recorded here.
 
+## 0.3.0-rc8 - 2026-12-09
+
+Contributed by [LupusSmoth](https://github.com/lupussmoth-netizen) in
+[#3](https://github.com/Hvizeu/ChoirLauncher/pull/3) and
+[#4](https://github.com/Hvizeu/ChoirLauncher/pull/4):
+
+- Moves a mod straight to a typed priority position in the full profile, also
+  while a search or filter is active, with Undo/Redo.
+- Scrolls the mod list automatically while dragging near its edges, with Escape
+  to cancel a drag, and keeps rows correct when searching, filtering or
+  switching profiles in long lists.
+- Adds **Deep** and **Full Deep Rescan** compatibility checks next to the quick
+  Standard scan. They compare supported configuration values, identifiers,
+  resources, recipes and technologies, and read Java class signatures without
+  loading mod code.
+- Evaluates and previews a suggested load order, showing improvements and
+  regressions before anything changes. Applying keeps entry IDs and enabled
+  flags and can be undone.
+- Exports compatibility findings as JSON, HTML and Markdown reports with local
+  paths redacted.
+- Re-checks for a running game after taking the apply lock and restores the
+  original settings when an apply is cancelled after the file was replaced.
+
+Maintainer follow-up:
+
+- Startup failures are logged and shown again instead of closing silently.
+- Newly installed mods are again added, disabled, to every saved profile
+  automatically, as in RC7.
+- Compatibility reports also redact paths found in mod versions, file, class
+  and configuration names, recipes, and more Linux and macOS locations.
+- A mod listing itself in load-after or load-before is no longer reported as a
+  dependency cycle.
+- A refresh requested while the launcher is busy now says it was skipped.
+- A Deep scan can be cancelled while it fingerprints the game JAR.
+- The launcher reports when an apply succeeded but its record was not saved
+  because the profile was edited during the apply.
+
 ## 0.3.0-rc7 - 2026-09-09
 
 - Corrects the desktop display brand to **Choir Launcher**.

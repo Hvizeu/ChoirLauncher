@@ -46,7 +46,7 @@ highest-first official `MODS` array.
 
 ## Current release
 
-Current release candidate: `0.3.0-rc7`
+Current release candidate: `0.3.0-rc8`
 
 Download the package for your operating system and processor from
 [GitHub Releases](https://github.com/Hvizeu/ChoirLauncher/releases).
@@ -169,3 +169,11 @@ This is a source-available project, not an OSI open-source project.
   not authorize independent redistribution outside the project license.
 
 Third-party notices are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Contributors
+
+- [LupusSmoth](https://github.com/lupussmoth-netizen): mod priority entry,
+  drag-to-scroll reordering and list stability
+  ([#3](https://github.com/Hvizeu/ChoirLauncher/pull/3)); Deep compatibility
+  analysis, load-order evaluation, compatibility reports and safer profile
+  apply rollback ([#4](https://github.com/Hvizeu/ChoirLauncher/pull/4)).
