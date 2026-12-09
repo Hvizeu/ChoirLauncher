@@ -6,20 +6,25 @@ namespace ChoirLauncher.Desktop;
 
 internal static class Program
 {
+    internal static DesktopRunLog? RunLog { get; private set; }
+
     [STAThread]
     public static void Main(string[] args)
     {
-        var log = new ApplicationLog(ManagerStoragePaths.Resolve());
-        log.Write("INFO", "desktop-bootstrap", $"version={BuildInfo.Version} renderer=avalonia-platform-default");
         try
         {
+            var log = new ApplicationLog(ManagerStoragePaths.Resolve());
+            RunLog = new DesktopRunLog(log);
+            log.Write("INFO", "desktop-bootstrap",
+                $"version={BuildInfo.Version} renderer=avalonia-platform-default");
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
             log.Write("INFO", "desktop-shutdown", "classic desktop lifetime exited normally");
         }
         catch (Exception ex)
         {
-            log.Write("ERROR", "desktop-startup-failed", ex.ToString());
-            throw;
+            RunLog?.UnhandledException(ex);
+            Console.Error.WriteLine("Choir Launcher closed after an unexpected error. See the launcher log.");
+            Environment.ExitCode = 1;
         }
     }
 

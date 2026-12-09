@@ -402,9 +402,7 @@ public sealed partial class MainWindow : Window
         detailButtons.Children.Add(Button("Remove from Profile", async (_, _) => await ConfirmRemoveAsync(), "Remove selected mods from this profile only; installed files are not deleted"));
         var detailPanel = new DockPanel(); DockPanel.SetDock(detailButtons, Dock.Top); detailPanel.Children.Add(detailButtons); detailPanel.Children.Add(new ScrollViewer { Content = details });
 
-        var conflictsPanel = new Grid { RowDefinitions = new("Auto,*") };
-        conflictsPanel.Children.Add(conflictContext);
-        Grid.SetRow(conflictList, 1); conflictsPanel.Children.Add(conflictList);
+        var conflictsPanel = BuildCompatibilityPane();
 
         detailsTabs = new TabControl
         {
@@ -943,12 +941,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void CheckConflicts(object? sender, RoutedEventArgs e)
-    {
-        vm.CheckConflicts();
-        UpdateUi();
-        detailsTabs.SelectedIndex = 1;
-    }
 
     private async void LaunchSongsOfSyx(object? sender, RoutedEventArgs e)
     {
@@ -964,7 +956,8 @@ public sealed partial class MainWindow : Window
             {
                 var preview = vm.CreateApplyPreview();
                 var developerMode = preferences.Load().LauncherDeveloperMode;
-                if (preview.CurrentSha256 != preview.ProposedSha256 && !await ConfirmAndApplyAsync(preview, false, developerMode)) return;
+                if ((!preview.CanApplyTechnically || preview.CurrentSha256 != preview.ProposedSha256) &&
+                    !await ConfirmAndApplyAsync(preview, false, developerMode)) return;
                 await StartGameAsync(GameLaunchRoute.DirectGame, true);
             }
             else if (action == LauncherLaunchAction.LaunchCurrentOfficialState)
@@ -1391,18 +1384,7 @@ public sealed partial class MainWindow : Window
         var selected = SelectedRows(); selectedCount.Text = $"{selected.Count} selected";
         var row = selected.FirstOrDefault();
         var relevantConflicts = ConflictsForRows(selected);
-        conflictList.ItemsSource = relevantConflicts;
-        var issues = relevantConflicts.Count(x => x.Severity is Severity.Blocking or Severity.High or Severity.Medium);
-        var notes = relevantConflicts.Count - issues;
-        conflictContext.Text = selected.Count switch
-        {
-            0 => $"Active profile compatibility — {issues} issue(s), {notes} note(s).",
-            1 => $"{row!.Name} compatibility — {issues} issue(s), {notes} note(s).",
-            _ => $"{selected.Count} selected mods — {issues} issue(s), {notes} note(s)."
-        };
-        conflictContext.Foreground = relevantConflicts.Any(x => x.Severity is Severity.Blocking or Severity.High)
-            ? Brushes.IndianRed
-            : relevantConflicts.Any(x => x.Severity == Severity.Medium) ? Brushes.DarkOrange : Moss;
+        UpdateFindingList(selected);
         details.Content = row is null
             ? new TextBlock { Text = "Select a mod to inspect its information, dependencies, profile notes, and compatibility.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }
             : BuildDetailsView(row, relevantConflicts);
@@ -1619,16 +1601,17 @@ public sealed partial class MainWindow : Window
         var content = new StackPanel { Spacing = 5 };
         content.Children.Add(new TextBlock
         {
-            Text = $"{kind}  ·  {ConflictCategoryLabel(conflict.Category)}",
+            Text = $"{kind} | {ConflictCategoryLabel(conflict.Category)} | {conflict.Confidence} confidence",
             FontWeight = FontWeight.Bold,
             Foreground = accent,
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock { Text = conflict.Target, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-        if (conflict.InvolvedMods.Count > 1)
+        if (conflict.InvolvedMods.Count > 0)
             content.Children.Add(new TextBlock
             {
-                Text = $"Mods: {string.Join(", ", conflict.InvolvedMods.Select(DisplayIdentity))}",
+                Text = "Mods: " + string.Join(", ", conflict.InvolvedMods.Take(6).Select(DisplayIdentity)) +
+                       (conflict.InvolvedMods.Count > 6 ? $" and {conflict.InvolvedMods.Count - 6} more" : ""),
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.82
             });
@@ -1647,6 +1630,7 @@ public sealed partial class MainWindow : Window
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = accent
             });
+        AppendFindingDetails(content, conflict);
         return new Border
         {
             Margin = new(4),
@@ -1983,12 +1967,5 @@ public sealed partial class MainWindow : Window
     {
         var safe = new string(name.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').ToArray()).Trim('-');
         return (safe.Length == 0 ? "profile" : safe) + "-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss");
-    }
-    private void UpdateStatus()
-    {
-        status.Text = vm.Status;
-        ToolTip.SetTip(status, vm.Status);
-        progress.IsVisible = vm.IsBusy;
-        progress.Value = vm.Progress;
     }
 }

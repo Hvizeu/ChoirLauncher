@@ -103,6 +103,7 @@ public sealed class ModListLifecycleTests
             vm.CreateFromAll("alternate", "Alternate", false);
             Pump(window);
             Assert.Equal(0, vm.EnabledCount);
+            Assert.Contains("0 enabled", vm.Status);
             VerifyRows(list);
             Find<ComboBox>(window, "Active profile").SelectedItem = vm.Profiles.First();
             Pump(window);
@@ -186,6 +187,149 @@ public sealed class ModListLifecycleTests
             VerifyRows(list);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task CompatibilityRefreshSwapsRowsSafelyAndDiscardsAnOldProfileResult()
+    {
+        using var fixture = new Fixture();
+        var (vm, window, list) = await fixture.OpenAsync();
+        try
+        {
+            foreach (var (mode, force) in new[] { (CompatibilityScanMode.Standard, false),
+                         (CompatibilityScanMode.Deep, false), (CompatibilityScanMode.Deep, true) })
+            {
+                var old = vm.VisibleRows;
+                var task = vm.CheckConflictsAsync(mode, force);
+                vm.Filter = "Workshop";
+                Pump(window);
+                await task;
+                Pump(window);
+                Assert.NotSame(old, vm.VisibleRows);
+                Assert.Equal(mode, vm.CompatibilityAnalysis?.Mode);
+                if (mode == CompatibilityScanMode.Deep) Assert.NotNull(vm.AdvancedProposal);
+                VerifyRows(list);
+            }
+
+            var proposal = Assert.IsType<AdvancedOrderProposal>(vm.AdvancedProposal);
+            Assert.NotEmpty(vm.PreviewAdvancedOrder(proposal));
+            Assert.True(vm.AcceptAdvancedOrder(proposal));
+            Pump(window);
+            VerifyRows(list);
+            vm.Undo();
+            Pump(window);
+
+            var pending = vm.CheckConflictsAsync(CompatibilityScanMode.Deep);
+            vm.CreateFromAll("switch-during-scan", "Switch During Scan", false);
+            await pending;
+            Pump(window);
+            Assert.Equal(0, vm.EnabledCount);
+            Assert.Null(vm.CompatibilityAnalysis);
+            VerifyRows(list);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ProfilePreviewMatchesCopiedSettingsAndRetainsDeepFindings()
+    {
+        using var fixture = new Fixture();
+        var (vm, window, _) = await fixture.OpenAsync();
+        try
+        {
+            var path = vm.Environment.LauncherSettingsPath;
+            var original = File.ReadAllBytes(path);
+            var baseline = LauncherSettingsDocument.Parse(File.ReadAllText(path));
+            var moved = vm.Rows[0];
+            var before = vm.CreateApplyPreview();
+            vm.MoveToPriority(moved.EntryId, "58");
+            var stale = await vm.ApplyAsync(before, before.ConflictSignature);
+            Assert.False(stale.Success);
+            Assert.Equal(original, File.ReadAllBytes(path));
+            var priority = vm.CreateApplyPreview();
+            Assert.Equal("m001", priority.ProposedOrder[0]);
+            Assert.Equal(58, priority.ProposedOrder.Count);
+            var applied = await vm.ApplyAsync(priority, priority.ConflictSignature);
+            Assert.True(applied.Success, string.Join(" ", applied.Diagnostics));
+            Assert.Equal(priority.ProposedSha256, Hashing.Sha256File(path));
+
+            await vm.CheckConflictsAsync(CompatibilityScanMode.Deep, force: true);
+            var proposal = Assert.IsType<AdvancedOrderProposal>(vm.AdvancedProposal);
+            Assert.True(vm.AcceptAdvancedOrder(proposal));
+            var enabled = vm.CurrentProfile!.Mods.Where(x => x.Enabled).Reverse().Select(x => x.SourceId).ToArray();
+            var findings = vm.Conflicts;
+            var optimized = vm.CreateApplyPreview();
+            Assert.Equal(enabled, optimized.ProposedOrder);
+            Assert.True(Array.IndexOf(enabled, "m020") < Array.IndexOf(enabled, "m030"));
+            Assert.Equal(priority.ProposedSha256, Hashing.Sha256File(path));
+
+            var result = await vm.ApplyAsync(optimized, optimized.ConflictSignature);
+            Assert.True(result.Success, string.Join(" ", result.Diagnostics));
+            var written = LauncherSettingsDocument.Parse(File.ReadAllText(path));
+            Assert.Equal(optimized.ProposedSha256, result.FinalSha256);
+            Assert.Equal(optimized.ProposedText, File.ReadAllText(path));
+            Assert.Equal(enabled, written.EnabledMods);
+            Assert.Equal(baseline.UnrelatedContentSha256(), written.UnrelatedContentSha256());
+            Assert.Same(findings, vm.Conflicts);
+            Assert.True(vm.CompareOfficial().EffectiveStatesIdentical);
+            vm.CreateFromOfficial("fresh-state", "Fresh state");
+            Assert.Equal(enabled, vm.CreateApplyPreview().ProposedOrder);
+
+            var backup = Assert.Single(vm.Backups, x => x.Metadata.BackupId == applied.BackupId);
+            Assert.Equal(original, File.ReadAllBytes(backup.DataPath));
+            var restore = await vm.RestoreAsync(backup);
+            Assert.True(restore.Success, string.Join(" ", restore.Diagnostics));
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DiscoveryStagesDisabledEntriesWithoutResavingAnExistingProfile()
+    {
+        using var fixture = new Fixture();
+        var (vm, window, _) = await fixture.OpenAsync();
+        try
+        {
+            var repository = new ManagerProfileRepository(vm.StoragePaths);
+            var profile = vm.CurrentProfile!;
+            var removedFromCopy = profile.Mods.Last(x => !x.Enabled);
+            var rule = new ProfileOrderRule("choir.test30", "choir.test20");
+            var copy = profile with { Mods = profile.Mods.Where(x => x.EntryId != removedFromCopy.EntryId).ToArray(), OrderRules = [rule] };
+            repository.Save(copy);
+            var path = Assert.Single(Directory.GetFiles(vm.StoragePaths.Profiles, "*.json"));
+            var hash = Hashing.Sha256File(path);
+            var fresh = new MainWindowViewModel(vm.StoragePaths.Root);
+            await fresh.InitializeAsync();
+            Assert.Equal(126, fresh.CurrentProfile!.Mods.Count);
+            Assert.Equal(hash, Hashing.Sha256File(path));
+            await fresh.RefreshInstallationsAsync();
+            Assert.Equal(hash, Hashing.Sha256File(path));
+            Assert.Equal(126, fresh.CurrentProfile!.Mods.Count);
+            Assert.False(fresh.CurrentProfile.Mods.Last().Enabled);
+            fresh.SaveCurrent();
+            var saved = repository.Load(copy.ProfileId);
+            Assert.Equal(copy.Mods, saved.Mods.Take(copy.Mods.Count));
+            Assert.Equal(rule, Assert.Single(saved.OrderRules));
+            Assert.Equal(58, saved.Mods.Count(x => x.Enabled));
+        }
+        finally { window.Close(); }
+    }
+
+    [Fact]
+    public void LogsFailuresByWindowPhase()
+    {
+        using var fixture = new Fixture();
+        var storage = ManagerStoragePaths.Resolve(fixture.Root);
+        var log = new ApplicationLog(storage);
+        var run = new DesktopRunLog(log);
+        run.UnhandledException(new InvalidOperationException("Startup fixture"));
+        run.WindowOpened();
+        run.UnhandledException(new InvalidOperationException("Runtime fixture"));
+        var result = File.ReadAllText(log.Path);
+        Assert.Contains("event=desktop-startup-failed", result);
+        Assert.Contains("event=desktop-runtime-failed", result);
+        Assert.Contains(BuildInfo.BuildId, result);
     }
 
     private static TextBox OpenEditor(MainWindow window, ModRowViewModel row)

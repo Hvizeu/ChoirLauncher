@@ -29,6 +29,8 @@ public sealed record ManagerProfileEntry(
     public Dictionary<string, JsonElement>? ExtensionData { get; init; }
 }
 
+public sealed record ProfileOrderRule(string Before, string After);
+
 public sealed record ManagerProfile(
     int SchemaVersion,
     string ProfileId,
@@ -42,6 +44,8 @@ public sealed record ManagerProfile(
     DateTimeOffset? LastSuccessfulLaunchUtc)
 {
     public IReadOnlyList<ManagerProfileEntry> RemovedMods { get; init; } = [];
+
+    public IReadOnlyList<ProfileOrderRule> OrderRules { get; init; } = [];
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; init; }
@@ -75,6 +79,7 @@ public static class ManagerProfileValidator
         if (profile.SchemaVersion != CurrentSchemaVersion) throw new FormatException($"Unsupported manager profile schema {profile.SchemaVersion}.");
         if (!MetadataParsers.IsStableId(profile.ProfileId)) throw new FormatException("Invalid profile ID.");
         if (string.IsNullOrWhiteSpace(profile.DisplayName)) throw new FormatException("Profile display name is required.");
+        ValidateOrderRules(profile.OrderRules);
         if (profile.RemovedMods is null) throw new FormatException("Removed profile entries are required.");
         if (profile.Mods.GroupBy(x => x.EntryId, StringComparer.Ordinal).Any(x => x.Count() > 1)) throw new FormatException("Duplicate profile entry ID.");
         if (profile.RemovedMods.GroupBy(x => x.EntryId, StringComparer.Ordinal).Any(x => x.Count() > 1)) throw new FormatException("Duplicate removed profile entry ID.");
@@ -87,6 +92,32 @@ public static class ManagerProfileValidator
             if (entry.ExpectedContentFingerprint is { Length: > 0 } fingerprint && (fingerprint.Length != 64 || !fingerprint.All(Uri.IsHexDigit)))
                 throw new FormatException($"Invalid content fingerprint for {entry.EntryId}.");
         }
+    }
+
+    public static void ValidateOrderRules(IReadOnlyList<ProfileOrderRule> rules)
+    {
+        if (rules is null || rules.Count > 500)
+            throw new FormatException("A profile can contain up to 500 ordering rules.");
+        if (rules.Any(x => x is null || !MetadataParsers.IsStableId(x.Before) || !MetadataParsers.IsStableId(x.After)))
+            throw new FormatException("Ordering rules require two valid logical mod IDs.");
+        if (rules.Distinct().Count() != rules.Count)
+            throw new FormatException("The profile contains a duplicate ordering rule.");
+
+        var children = rules.ToLookup(x => x.Before, x => x.After, StringComparer.Ordinal);
+        var indegree = rules.SelectMany(x => new[] { x.Before, x.After }).Distinct(StringComparer.Ordinal)
+            .ToDictionary(x => x, _ => 0, StringComparer.Ordinal);
+        foreach (var rule in rules) indegree[rule.After]++;
+        var ready = new Queue<string>(indegree.Where(x => x.Value == 0).Select(x => x.Key));
+        var processed = 0;
+        while (ready.TryDequeue(out var next))
+        {
+            processed++;
+            foreach (var target in children[next])
+                if (--indegree[target] == 0) ready.Enqueue(target);
+        }
+        if (processed != indegree.Count)
+            throw new FormatException("Profile ordering rules form a cycle. Check the rules involving " +
+                string.Join(", ", indegree.Where(x => x.Value > 0).Select(x => x.Key).Take(12)) + ".");
     }
 }
 

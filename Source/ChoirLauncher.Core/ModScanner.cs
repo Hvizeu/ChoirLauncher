@@ -48,8 +48,49 @@ public sealed class ModScanner
             ModPriorityOrder.UserFacingRule, DateTimeOffset.UtcNow)
         {
             VanillaComparison = vanilla.Summary,
-            VanillaContent = vanilla
+            VanillaContent = vanilla,
+            Analysis = new(CompatibilityScanMode.Standard, CompatibilityScanService.ScannerVersion,
+                [ModPriorityOrder.UserFacingRule],
+                ["Standard findings use metadata and file inventory. Deep Scan evaluates supported data values."], [], null)
         };
+    }
+
+    internal static IReadOnlyList<ModInstallation> ReinspectEnabled(IReadOnlyList<ModInstallation> mods, int major,
+        CancellationToken token)
+    {
+        var output = new List<ModInstallation>(mods.Count);
+        foreach (var mod in mods)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!mod.Enabled || !Directory.Exists(mod.RootPath) || File.GetAttributes(mod.RootPath).HasFlag(FileAttributes.ReparsePoint))
+            {
+                output.Add(mod);
+                continue;
+            }
+
+            var refreshed = ScanMod(new(mod.RootPath, mod.FolderName, mod.Source), major, true, mod.Priority, token);
+            // The active profile and desktop navigation reference the installation ID from discovery.
+            output.Add(refreshed with { InstallationId = mod.InstallationId });
+        }
+        return output;
+    }
+
+    internal static IEnumerable<FileInventory> EnumerateActiveConfigurations(ModInstallation mod, CancellationToken token)
+    {
+        if (mod.SelectedMajorVersion is not { } major) yield break;
+        var version = Path.Combine(mod.RootPath, $"V{major}");
+        var asset = Path.Combine(version, "assets");
+        var init = Path.Combine(asset, "init");
+        foreach (var directory in new[] { mod.RootPath, version, asset, init })
+            if (!Directory.Exists(directory) || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) yield break;
+
+        foreach (var path in EnumerateSafeFiles(init, [], token).Take(MaxFilesPerMod))
+        {
+            var relative = Normalize(Path.GetRelativePath(mod.RootPath, path));
+            if (!SyxDataScope.IsConfig(ConflictAnalyzer.CanonicalRuntimePath(relative))) continue;
+            var size = new FileInfo(path).Length;
+            yield return new(relative, "", size, "runtime-selected", path);
+        }
     }
 
     private static IEnumerable<DiscoveredDirectory> DiscoverRoot(string root, ModSourceType source, CancellationToken cancellationToken)
@@ -280,11 +321,12 @@ public sealed class ModScanner
         {
             var relative = Normalize(Path.GetRelativePath(versionRoot, path));
             var parts = relative.Split('/');
-            if (parts.Length >= 3 && parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase) &&
+            if (parts.Length >= 4 && parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase) &&
                 parts[1].Equals("init", StringComparison.OrdinalIgnoreCase))
             {
                 var id = Path.GetFileNameWithoutExtension(parts[^1]);
-                if (MetadataParsers.IsStableId(id)) results.Add(new(parts.Length > 2 ? parts[2] : "init", id, relative, Confidence.Proven));
+                if (MetadataParsers.IsStableId(id) && path.EndsWith(".txt", StringComparison.Ordinal))
+                    results.Add(new(string.Join('/', parts[2..^1]), id, relative, Confidence.Possible));
             }
         }
         return results.DistinctBy(x => (x.Kind, x.Id, x.EvidencePath)).ToArray();
