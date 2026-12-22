@@ -274,7 +274,7 @@ public sealed partial class MainWindow : Window
         var launcherTools = ToolbarGroup(
             "Game and launcher tools",
             Color.FromRgb(64, 86, 82),
-            Button(launcherText.Get("launcher.ScreenMain", "Settings", "Settings"), OpenGameSettings, "Configure the official Songs of Syx v71.44 launcher settings"),
+            Button(launcherText.Get("launcher.ScreenMain", "Settings", "Settings"), OpenGameSettings, "Configure the official Songs of Syx v71 launcher settings"),
             GameLanguageButton(),
             Button(launcherText.Get("launcher.ScreenMain", "Info", "Info"), OpenGameInfo, "Show the installed game version, hardware, and Songs of Syx folders"),
             Button("Updates", OpenUpdates, "Check for ChoirLauncher updates"));

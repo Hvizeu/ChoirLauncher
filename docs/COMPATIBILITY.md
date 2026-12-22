@@ -25,7 +25,7 @@ official `LauncherSettings.txt` are not treated as proof that their installation
 folders were scanned successfully.
 
 The current mod-analysis behavior and integrated Songs of Syx Settings editor are
-validated against v71.44. Launch can still proceed for an older or newly patched
+validated against v71.44 and v71.96. Launch can still proceed for an older or newly patched
 build. If another version has an incompatible settings schema, the editor reports
 that limitation and does not write the file.
 
@@ -85,7 +85,7 @@ declared dependency.
 
 Java-agent handling also follows the actual launch route. Direct Linux and macOS
 launch starts the bundled Java runtime itself, so persistent `JVM_ARGS2`
-`-javaagent` entries are not active providers or blockers on that route.
+(`JVM_ARGS3` on current game builds) `-javaagent` entries are not active providers or blockers on that route.
 ChoirLauncher injects only hash-approved agents belonging to enabled mods into
 the child process. Windows and native official-launcher routes continue to
 inspect stale or disabled persistent entries because those routes may consume

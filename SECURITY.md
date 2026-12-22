@@ -21,4 +21,4 @@ filesystem paths to public discussions.
 ## Supported version
 
 Until the first stable release, only the newest published pre-release receives
-security fixes. Compatibility is limited to Songs of Syx 0.71.44.
+security fixes. Compatibility is limited to Songs of Syx 0.71.44 and 0.71.96.

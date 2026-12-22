@@ -31,7 +31,7 @@ It does not include the game.
 - scroll-contained compatibility warnings that keep the acknowledgement button visible;
 - version-aware direct launch or official-launcher handoff without a fixed checksum gate;
 - hash-approved Java-agent launch support for mods that need pre-start instrumentation;
-- route-aware Java-agent handling that ignores inactive persistent `JVM_ARGS2` entries on direct Linux/macOS launch;
+- route-aware Java-agent handling that ignores inactive persistent `JVM_ARGS2`/`JVM_ARGS3` entries on direct Linux/macOS launch;
 - safe texture-cache invalidation for agent-backed mods that need Songs of Syx to rebuild its sprite atlas;
 - Steam registry, library, and app-manifest game discovery with a clear manual folder picker when automatic discovery fails;
 - reviewable setup locations with editable paths, validation, Browse, and Auto-detect recovery;
@@ -46,7 +46,7 @@ highest-first official `MODS` array.
 
 ## Current release
 
-Current release candidate: `0.3.0-rc8`
+Current release candidate: `0.3.0-rc9`
 
 Download the package for your operating system and processor from
 [GitHub Releases](https://github.com/Hvizeu/ChoirLauncher/releases).
@@ -156,7 +156,7 @@ This is a source-available project, not an OSI open-source project.
 - Launch recognizes the installed version from `game/VERSION.class` and does not
   reject legitimate patches or older builds solely because their hashes are new.
 - Mod analysis and the integrated game-settings editor are currently validated
-  against v71.44. On another version, launch remains available while an
+  against v71.44 and v71.96. On another version, launch remains available while an
   incompatible settings schema fails without writing.
 - The Windows setup is unsigned and macOS packages are not notarized; verify
   release checksums and follow the per-application approval steps in the install guide.

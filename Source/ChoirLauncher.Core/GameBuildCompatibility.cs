@@ -23,15 +23,21 @@ public static class KnownGameBuildCatalog
     public const string V7144DirectExecutableSha256 = "d7e2350ea6191560b2482a31f5053f6f2c48c6de8dab4a27b3c85bc5c14199f5";
     public const string V7144OfficialLauncherSha256 = "8dc43bb4ce518b02bc4c85da62efd767163efff76523cdfcb94ed638b7bfaf9b";
 
+    public const string V7196JarSha256 = "153a70e3ee93903c5876acdca97c43aa8a46af511316643b3ee42de5198b0be6";
+
     public static string? IdentifyJar(string sha256) =>
-        sha256.Equals(V7144JarSha256, StringComparison.OrdinalIgnoreCase) ? "Songs of Syx 0.71.44 (known artifact)" : null;
+        sha256.Equals(V7144JarSha256, StringComparison.OrdinalIgnoreCase) ? "Songs of Syx 0.71.44 (known artifact)" :
+        sha256.Equals(V7196JarSha256, StringComparison.OrdinalIgnoreCase) ? "Songs of Syx 0.71.96 (known artifact)" : null;
+
+    /// <summary>Whether Deep Scan's data-reader model was checked against this game JAR.</summary>
+    public static bool HasVerifiedDataReaders(string? sha256) => sha256 is not null && IdentifyJar(sha256) is not null;
 
     public static string? IdentifyExecutable(GameLaunchRoute route, string sha256) => route switch
     {
         GameLaunchRoute.DirectGame when sha256.Equals(V7144DirectExecutableSha256, StringComparison.OrdinalIgnoreCase) =>
-            "Songs of Syx 0.71.44 direct executable (known artifact)",
+            "Songs of Syx 0.71.44 or 0.71.96 direct executable (known artifact)",
         GameLaunchRoute.OfficialLauncher when sha256.Equals(V7144OfficialLauncherSha256, StringComparison.OrdinalIgnoreCase) =>
-            "Songs of Syx 0.71.44 official launcher (known artifact)",
+            "Songs of Syx 0.71.44 or 0.71.96 official launcher (known artifact)",
         _ => null
     };
 }

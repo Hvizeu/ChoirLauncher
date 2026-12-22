@@ -86,7 +86,16 @@ public sealed record ModInstallation(
     IReadOnlyList<StableIdObservation> StableIds,
     IReadOnlyList<string> Diagnostics)
 {
+    private readonly string? selectedVersionFolder;
+
     public IReadOnlyList<JavaAgentRequirement> JavaAgentRequirements { get; init; } = [];
+
+    /// <summary>The folder the game loads data and scripts from, such as V71 or V71_94.</summary>
+    public string? SelectedVersionFolder
+    {
+        get => selectedVersionFolder ?? (SelectedMajorVersion is { } major ? $"V{major}" : null);
+        init => selectedVersionFolder = value;
+    }
 }
 
 public sealed record Conflict(

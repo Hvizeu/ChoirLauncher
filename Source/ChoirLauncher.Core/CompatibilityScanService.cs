@@ -33,7 +33,7 @@ public sealed class CompatibilityScanService
         progress?.Report(new(0.02, "Checking metadata, dependencies, and file inventory"));
         var majorParts = inventory.TargetGameVersion.Split('.');
         var major = majorParts.Length > 1 && int.TryParse(majorParts[1], out var detected) ? detected : BuildInfo.TargetGameMajor;
-        var mods = forceRescan ? ModScanner.ReinspectEnabled(inventory.Mods, major, token) : inventory.Mods;
+        var mods = forceRescan ? ModScanner.ReinspectEnabled(inventory.Mods, major, inventory.TargetGameVersion, token) : inventory.Mods;
         var enabled = mods.Where(x => x.Enabled).ToArray();
         var graph = DependencyGraphResolver.Resolve(enabled);
         var vanilla = forceRescan ? VanillaContentIndex.Build(gameJarPath) : inventory.VanillaContent;
@@ -75,7 +75,7 @@ public sealed class CompatibilityScanService
         var assumptions = new List<string>
         {
             "Matching configuration copies are compared by case-sensitive key path.",
-            "Verified 0.71.44 readers combine top-level entries from low to high priority. _JSON_ADD enables recursion and _ARRAY_ADD allows array append.",
+            "Verified 0.71.44 and 0.71.96 readers combine top-level entries from low to high priority. _JSON_ADD enables recursion and _ARRAY_ADD allows array append.",
             "_IgnoreVanilla.txt can hide vanilla names from folder enumeration. Exact lookups may still layer existing vanilla data.",
             "Production paths describe static recipes. NPC eligibility also depends on runtime recipe selection and regional production."
         };
@@ -103,9 +103,9 @@ public sealed class CompatibilityScanService
         }
         if (gameHash != report.GameJarSha256)
             limitations.Add("The game JAR changed since inventory discovery. Refresh installations to update the standard Java index and detected version.");
-        var knownBuild = string.Equals(gameHash, KnownGameBuildCatalog.V7144JarSha256, StringComparison.OrdinalIgnoreCase);
+        var knownBuild = KnownGameBuildCatalog.HasVerifiedDataReaders(gameHash);
         var canProject = knownBuild;
-        if (!knownBuild) limitations.Add("The current JAR does not match the verified 0.71.44 build. Semantic comparisons are available with unknown runtime ownership.");
+        if (!knownBuild) limitations.Add("The current JAR does not match a verified build (0.71.44 or 0.71.96). Semantic comparisons are available with unknown runtime ownership.");
 
         progress?.Report(new(0.14, "Reading selected mod configurations"));
         var findings = new List<Conflict>();

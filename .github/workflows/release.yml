@@ -122,15 +122,15 @@ jobs:
         shell: bash
         run: |
           cat > RELEASE_NOTES.md <<'EOF'
-          ChoirLauncher 0.3 RC8 adds deeper compatibility analysis and faster load-order editing, contributed by [LupusSmoth](https://github.com/lupussmoth-netizen) in [#3](https://github.com/Hvizeu/ChoirLauncher/pull/3) and [#4](https://github.com/Hvizeu/ChoirLauncher/pull/4). Thank you!
+          ChoirLauncher 0.3 RC9 adds support for Songs of Syx 0.71.96.
 
-          **Load-order editing:** type a priority number to move a mod straight to that position in the full profile, even while searching or filtering. Dragging near the top or bottom of the list now scrolls it, Escape cancels a drag, and long lists stay correct when searching, filtering or switching profiles.
+          **Mod folders:** newer game builds load the mod folder that matches their exact version, such as `V71_96`, or otherwise the highest numbered one. The launcher now checks that same folder, so mods that only ship `V71_xx` folders are no longer reported as empty.
 
-          **Compatibility analysis:** alongside the quick Standard scan, the new **Deep** and **Full Deep Rescan** modes compare supported configuration values, identifiers, resources, recipes and technologies, and read Java class signatures without loading any mod code. A suggested load order can be previewed with its improvements and regressions before you apply it, and the change can be undone. Findings export as JSON, HTML or Markdown reports with local paths redacted.
+          **Java agents:** the launcher uses the agent from the folder the game loads and reads the game's renamed JVM argument list. If a mod has a newer `V71_xx` build, you will be asked to approve its agent once more.
 
-          **Safer apply:** the launcher re-checks for a running game after taking the apply lock, and restores your original settings if an apply is cancelled partway through.
+          **Game settings:** the 120 FPS cap is available.
 
-          RC8 also keeps the RC7 behaviour of adding newly installed mods, disabled, to every saved profile automatically, shows startup failures instead of closing silently, and extends report redaction. Static analysis has version-specific limits and cannot predict every in-game interaction; see [ADVANCED_COMPATIBILITY.md](https://github.com/Hvizeu/ChoirLauncher/blob/main/docs/ADVANCED_COMPATIBILITY.md).
+          **Deep compatibility analysis:** effective data values are modelled again on 0.71.96. Songs of Syx 0.71.44 remains supported.
 
           Windows users should normally download the setup EXE. Linux users need the `linux-x64` archive. Apple Silicon Mac users need `osx-arm64`; Intel Mac users need `osx-x64`.
 

@@ -32,7 +32,7 @@ public sealed class ModScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var directory = discovered[index];
-            mods.Add(ScanMod(directory, request.TargetMajorVersion,
+            mods.Add(ScanMod(directory, request.TargetMajorVersion, request.TargetGameVersion,
                 priorityByFolder.TryGetValue(directory.FolderName, out var p) && ReferenceEquals(firstByFolder[directory.FolderName], directory),
                 priorityByFolder.TryGetValue(directory.FolderName, out p) && ReferenceEquals(firstByFolder[directory.FolderName], directory) ? p : null,
                 cancellationToken));
@@ -55,7 +55,7 @@ public sealed class ModScanner
         };
     }
 
-    internal static IReadOnlyList<ModInstallation> ReinspectEnabled(IReadOnlyList<ModInstallation> mods, int major,
+    internal static IReadOnlyList<ModInstallation> ReinspectEnabled(IReadOnlyList<ModInstallation> mods, int major, string gameVersion,
         CancellationToken token)
     {
         var output = new List<ModInstallation>(mods.Count);
@@ -68,7 +68,7 @@ public sealed class ModScanner
                 continue;
             }
 
-            var refreshed = ScanMod(new(mod.RootPath, mod.FolderName, mod.Source), major, true, mod.Priority, token);
+            var refreshed = ScanMod(new(mod.RootPath, mod.FolderName, mod.Source), major, gameVersion, true, mod.Priority, token);
             // The active profile and desktop navigation reference the installation ID from discovery.
             output.Add(refreshed with { InstallationId = mod.InstallationId });
         }
@@ -77,8 +77,8 @@ public sealed class ModScanner
 
     internal static IEnumerable<FileInventory> EnumerateActiveConfigurations(ModInstallation mod, CancellationToken token)
     {
-        if (mod.SelectedMajorVersion is not { } major) yield break;
-        var version = Path.Combine(mod.RootPath, $"V{major}");
+        if (mod.SelectedVersionFolder is not { } folder) yield break;
+        var version = Path.Combine(mod.RootPath, folder);
         var asset = Path.Combine(version, "assets");
         var init = Path.Combine(asset, "init");
         foreach (var directory in new[] { mod.RootPath, version, asset, init })
@@ -105,12 +105,13 @@ public sealed class ModScanner
         }
     }
 
-    private static ModInstallation ScanMod(DiscoveredDirectory directory, int targetMajor, bool enabled, int? priority, CancellationToken cancellationToken)
+    private static ModInstallation ScanMod(DiscoveredDirectory directory, int targetMajor, string gameVersion, bool enabled, int? priority, CancellationToken cancellationToken)
     {
         var diagnostics = new List<string>();
         var metadataPath = Path.Combine(directory.Path, "_Info.txt");
         var metadata = MetadataParsers.ParseInfo(File.Exists(metadataPath) ? SafeReadText(metadataPath, diagnostics) : null);
-        var versionRoot = SelectVersionRoot(directory.Path, targetMajor, diagnostics, out var selectedMajor);
+        var versionRoot = SelectVersionRoot(directory.Path, targetMajor, gameVersion, diagnostics, out var selectedMajor);
+        var versionFolder = versionRoot is null ? null : Path.GetFileName(versionRoot);
         var files = new List<FileInventory>();
         var jars = new List<JarInventory>();
         var stableIds = new List<StableIdObservation>();
@@ -127,7 +128,7 @@ public sealed class ModScanner
             try
             {
                 var info = new FileInfo(path);
-                files.Add(new(relative, Hashing.Sha256File(path), info.Length, Classify(relative, selectedMajor), path));
+                files.Add(new(relative, Hashing.Sha256File(path), info.Length, Classify(relative, versionFolder), path));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { diagnostics.Add($"Could not hash {relative}: {ex.Message}"); }
         }
@@ -199,16 +200,33 @@ public sealed class ModScanner
             diagnostics.Add($"Metadata targets V{metadata.GameVersionMajor}, not V{targetMajor}.");
         var scanned = new ModInstallation(installationId, logicalId, sourceId, directory.Source, directory.FolderName, directory.Path,
             contentFingerprint, metadata, selectedMajor, enabled, priority, manifest, optionsProviderId,
-            jars, files, stableIds, diagnostics.Concat(metadata.Diagnostics).Distinct(StringComparer.Ordinal).ToArray());
+            jars, files, stableIds, diagnostics.Concat(metadata.Diagnostics).Distinct(StringComparer.Ordinal).ToArray())
+        { SelectedVersionFolder = versionFolder };
         javaAgentRequirements.AddRange(KnownJavaAgentRecipeCatalog.RequirementsFor(scanned));
         return new(installationId, logicalId, sourceId, directory.Source, directory.FolderName, directory.Path,
             contentFingerprint, metadata, selectedMajor, enabled, priority, manifest, optionsProviderId,
             jars, files, stableIds, diagnostics.Concat(metadata.Diagnostics).Distinct(StringComparer.Ordinal).ToArray())
-        { JavaAgentRequirements = javaAgentRequirements.ToArray() };
+        { JavaAgentRequirements = javaAgentRequirements.ToArray(), SelectedVersionFolder = versionFolder };
     }
 
-    private static string? SelectVersionRoot(string root, int targetMajor, List<string> diagnostics, out int? selectedMajor)
+    private static string? SelectVersionRoot(string root, int targetMajor, string gameVersion, List<string> diagnostics, out int? selectedMajor)
     {
+        var installed = GameVersionRules.Parse(gameVersion);
+        if (GameVersionRules.UsesMinorVersionFolders(installed))
+        {
+            // The game takes the folder that names its exact version, otherwise the highest one.
+            var selected = Directory.EnumerateDirectories(root, "V*", SearchOption.TopDirectoryOnly)
+                .Select(path => (Path: path, Version: GameVersionRules.ParseFolder(Path.GetFileName(path))))
+                .Where(x => x.Version is not null)
+                .OrderByDescending(x => x.Version == installed)
+                .ThenByDescending(x => x.Version!.Major).ThenByDescending(x => x.Version!.Minor)
+                .FirstOrDefault();
+            selectedMajor = selected.Version?.Major;
+            if (selected.Version is null) diagnostics.Add("No V<number> content directory.");
+            else if (selectedMajor != targetMajor) diagnostics.Add($"No V{targetMajor} content is selected; the game loads {Path.GetFileName(selected.Path)}.");
+            return selected.Path;
+        }
+
         var exact = Path.Combine(root, $"V{targetMajor}");
         if (Directory.Exists(exact)) { selectedMajor = targetMajor; return exact; }
         var candidates = Directory.EnumerateDirectories(root, "V*", SearchOption.TopDirectoryOnly)
@@ -350,10 +368,10 @@ public sealed class ModScanner
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { diagnostics.Add(ex.Message); return ""; }
     }
     private static string Normalize(string path) => path.Replace('\\', '/');
-    private static string Classify(string path, int? selectedMajor)
+    private static string Classify(string path, string? versionFolder)
     {
         if (path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) return "jar";
-        if (selectedMajor is not null && path.StartsWith($"V{selectedMajor}/", StringComparison.OrdinalIgnoreCase)) return "runtime-selected";
+        if (versionFolder is not null && path.StartsWith(versionFolder + "/", StringComparison.OrdinalIgnoreCase)) return "runtime-selected";
         return path.StartsWith("V", StringComparison.OrdinalIgnoreCase) ? "runtime-inactive-version" : "metadata";
     }
     private sealed record DiscoveredDirectory(string Path, string FolderName, ModSourceType Source);

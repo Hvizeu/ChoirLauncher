@@ -2,6 +2,22 @@
 
 All notable public changes will be recorded here.
 
+## 0.3.0-rc9 - 2026-12-22
+
+Support for Songs of Syx 0.71.96:
+
+- Follows the game's new mod folder rule. Since 0.71.81 the game loads the
+  folder matching its exact version, such as `V71_96`, or otherwise the highest
+  numbered one. Scans, conflict checks and Java agents now use that same folder,
+  and mods that only ship `V71_xx` folders are no longer reported as empty.
+- Uses the Java agent from the folder the game loads. A mod with a newer
+  `V71_xx` build asks for approval once more because its file changed.
+- Reads persistent JVM arguments from `JVM_ARGS3`, which replaced `JVM_ARGS2`.
+  An agent left in the old list no longer counts as active or blocks launch.
+- Adds the 120 FPS cap to the game settings. Older game builds treat it as 100.
+- Recognizes the 0.71.96 game files, so Deep analysis can again model effective
+  data values. Songs of Syx 0.71.44 remains supported.
+
 ## 0.3.0-rc8 - 2026-12-09
 
 Contributed by [LupusSmoth](https://github.com/lupussmoth-netizen) in

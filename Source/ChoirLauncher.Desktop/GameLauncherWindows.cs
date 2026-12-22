@@ -58,7 +58,7 @@ internal sealed class GameSettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = new SolidColorBrush(Color.FromRgb(24, 18, 12));
 
-        fps = new ComboBox { ItemsSource = new[] { new Choice<int>(0, text.Get("launcher.ScreenSetting", "screen", "Screen")), new(40, "40"), new(60, "60"), new(80, "80"), new(100, "100") }, Width = 170 };
+        fps = new ComboBox { ItemsSource = new[] { new Choice<int>(0, text.Get("launcher.ScreenSetting", "screen", "Screen")), new(40, "40"), new(60, "60"), new(80, "80"), new(100, "100"), new(120, "120") }, Width = 170 };
         Select(fps, initial.FpsCap);
         screenMode = new ComboBox
         {
@@ -188,7 +188,7 @@ internal sealed class GameSettingsWindow : Window
             Children =
             {
                 Section(text.Get("launcher.ScreenSetting", "Settings", "Settings"), 28),
-                new TextBlock { Text = "Official Songs of Syx v71.44 settings. Every change is previewed, backed up, and verified before it is kept.", TextWrapping = TextWrapping.Wrap, Foreground = Parchment, Opacity = 0.88 }
+                new TextBlock { Text = "Official Songs of Syx v71 settings. Every change is previewed, backed up, and verified before it is kept.", TextWrapping = TextWrapping.Wrap, Foreground = Parchment, Opacity = 0.88 }
             }
         };
         var footer = new Border

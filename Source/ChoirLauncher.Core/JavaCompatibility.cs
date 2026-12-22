@@ -49,12 +49,12 @@ internal static class JavaCompatibility
         using (vanilla)
         {
             var runtimeMajor = BundledRuntimeClassVersion(gameJar);
-            foreach (var mod in mods.Where(x => x.SelectedMajorVersion is not null))
+            foreach (var mod in mods.Where(x => x.SelectedVersionFolder is not null))
             {
                 token.ThrowIfCancellationRequested();
                 var issues = new HashSet<string>(StringComparer.Ordinal);
                 var entries = new List<string>();
-                var versionRoot = Path.Combine(mod.RootPath, $"V{mod.SelectedMajorVersion}");
+                var versionRoot = Path.Combine(mod.RootPath, mod.SelectedVersionFolder!);
                 foreach (var jar in mod.Jars.Where(x => x.IsValid && x.RelativePath is not null))
                 {
                     token.ThrowIfCancellationRequested();

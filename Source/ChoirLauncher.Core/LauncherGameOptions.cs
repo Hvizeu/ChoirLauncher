@@ -86,9 +86,9 @@ public sealed record LauncherGameOptions(
     public void Validate()
     {
         if (!Enum.IsDefined(ScreenMode)) throw new ArgumentOutOfRangeException(nameof(ScreenMode));
-        Range(FpsCap, 0, 100, nameof(FpsCap));
+        Range(FpsCap, 0, 120, nameof(FpsCap));
         if (FpsCap is > 0 and < 40 || FpsCap > 40 && FpsCap % 20 != 0)
-            throw new ArgumentOutOfRangeException(nameof(FpsCap), "The v71.44 launcher supports Screen, 40, 60, 80, or 100 FPS.");
+            throw new ArgumentOutOfRangeException(nameof(FpsCap), "The game launcher supports Screen, 40, 60, 80, 100, or 120 FPS.");
         Range(Monitor, 0, 255, nameof(Monitor));
         Range(FullScreenDisplay, 0, 4096, nameof(FullScreenDisplay));
         Range(WindowWidth, 0, 20, nameof(WindowWidth));

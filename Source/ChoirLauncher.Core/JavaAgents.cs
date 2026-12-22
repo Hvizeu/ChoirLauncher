@@ -426,13 +426,13 @@ public sealed class JavaAgentRequirementResolver
                 if (requirement.GameVersionConstraint is { Length: > 0 } constraint && !VersionConstraint.Satisfies(gameVersion, constraint))
                     diagnostics.Add($"{DisplayName(installation)} declares Java agent {requirement.JarRelativePath}, but game version {gameVersion} does not satisfy {constraint}.");
 
-                if (installation.SelectedMajorVersion is null)
+                if (installation.SelectedVersionFolder is not { } versionFolder)
                 {
                     blockers.Add($"{DisplayName(installation)} requires a Java agent but has no selected V<number> content directory.");
                     continue;
                 }
 
-                var versionRoot = Path.Combine(installation.RootPath, "V" + installation.SelectedMajorVersion.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var versionRoot = Path.Combine(installation.RootPath, versionFolder);
                 string physicalPath;
                 try { physicalPath = JavaAgentPathSecurity.ResolveContainedRegularFile(versionRoot, requirement.JarRelativePath); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -498,8 +498,9 @@ public sealed class JavaAgentRequirementResolver
             .ThenBy(x => x.JarRelativePath, StringComparer.Ordinal)
             .ToList();
 
+        var argumentsKey = GameVersionRules.JvmArgumentsKey(settings, gameVersion);
         var observations = persistentJvmArgsApply
-            ? InspectPersistentAgents(settings.ReadStringArray("JVM_ARGS2"), ordered, installations, blockers)
+            ? InspectPersistentAgents(argumentsKey, settings.ReadStringArray(argumentsKey), ordered, installations, blockers)
             : [];
         foreach (var exact in observations.Where(x => x.Kind == PersistentJavaAgentObservationKind.ExactProvider))
         {
@@ -519,6 +520,7 @@ public sealed class JavaAgentRequirementResolver
     }
 
     private static IReadOnlyList<PersistentJavaAgentObservation> InspectPersistentAgents(
+        string argumentsKey,
         IReadOnlyList<string> options,
         IReadOnlyList<JavaAgentLaunchEntry> planned,
         IReadOnlyList<ModInstallation> installations,
@@ -530,35 +532,35 @@ public sealed class JavaAgentRequirementResolver
             var rawPath = option["-javaagent:".Length..];
             if (rawPath.Length == 0 || rawPath.Contains('=') || rawPath.IndexOfAny(['\0', '\r', '\n', '"']) >= 0)
             {
-                observations.Add(new(PersistentJavaAgentObservationKind.Malformed, option, "Malformed persistent -javaagent entry in JVM_ARGS2."));
-                blockers.Add("Malformed persistent -javaagent entry in JVM_ARGS2. Remove or repair it before launch.");
+                observations.Add(new(PersistentJavaAgentObservationKind.Malformed, option, $"Malformed persistent -javaagent entry in {argumentsKey}."));
+                blockers.Add($"Malformed persistent -javaagent entry in {argumentsKey}. Remove or repair it before launch.");
                 continue;
             }
 
             var exact = planned.Any(x => HostPlatform.PathsEqual(rawPath, x.PhysicalJarPath));
             if (exact)
             {
-                observations.Add(new(PersistentJavaAgentObservationKind.ExactProvider, option, "JVM_ARGS2 already provides an exact planned Java agent."));
+                observations.Add(new(PersistentJavaAgentObservationKind.ExactProvider, option, $"{argumentsKey} already provides an exact planned Java agent."));
                 continue;
             }
 
             var recognizedDisabled = installations.Where(x => !x.Enabled).Any(x => plannedRelativeMatch(rawPath, x.JavaAgentRequirements.Select(r => r.JarRelativePath)));
             if (recognizedDisabled)
             {
-                observations.Add(new(PersistentJavaAgentObservationKind.DisabledMod, option, "JVM_ARGS2 contains a Java agent for a disabled recognized mod."));
-                blockers.Add("JVM_ARGS2 contains a Java agent for a disabled recognized mod. Remove the stale manual entry before launch.");
+                observations.Add(new(PersistentJavaAgentObservationKind.DisabledMod, option, $"{argumentsKey} contains a Java agent for a disabled recognized mod."));
+                blockers.Add($"{argumentsKey} contains a Java agent for a disabled recognized mod. Remove the stale manual entry before launch.");
                 continue;
             }
 
             var staleRecognized = planned.Any(x => rawPath.Replace('\\', '/').EndsWith(x.JarRelativePath, StringComparison.OrdinalIgnoreCase));
             if (staleRecognized)
             {
-                observations.Add(new(PersistentJavaAgentObservationKind.StaleRecognized, option, "JVM_ARGS2 contains a stale recognized Java-agent path."));
-                blockers.Add("JVM_ARGS2 contains a stale recognized Java-agent path. Remove or repair it before launch.");
+                observations.Add(new(PersistentJavaAgentObservationKind.StaleRecognized, option, $"{argumentsKey} contains a stale recognized Java-agent path."));
+                blockers.Add($"{argumentsKey} contains a stale recognized Java-agent path. Remove or repair it before launch.");
                 continue;
             }
 
-            observations.Add(new(PersistentJavaAgentObservationKind.Unknown, option, "JVM_ARGS2 contains an unrelated persistent Java agent. ChoirLauncher preserves it."));
+            observations.Add(new(PersistentJavaAgentObservationKind.Unknown, option, $"{argumentsKey} contains an unrelated persistent Java agent. ChoirLauncher preserves it."));
         }
         return observations;
 
@@ -628,8 +630,9 @@ public sealed class JavaAgentLaunchCoordinator : IJavaAgentLaunchCoordinator
         var diagnostics = plan.Diagnostics.ToList();
         var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        if (!persistentJvmArgsApply && settings.ReadStringArray("JVM_ARGS2").Any(x => x.StartsWith("-javaagent:", StringComparison.OrdinalIgnoreCase)))
-            diagnostics.Add("Persistent JVM_ARGS2 Java-agent entries are not applied by the direct Linux/macOS Java route; ChoirLauncher uses the enabled profile and child-process-only injection instead.");
+        var argumentsKey = GameVersionRules.JvmArgumentsKey(settings, gameVersion);
+        if (!persistentJvmArgsApply && settings.ReadStringArray(argumentsKey).Any(x => x.StartsWith("-javaagent:", StringComparison.OrdinalIgnoreCase)))
+            diagnostics.Add($"Persistent {argumentsKey} Java-agent entries are not applied by the direct Linux/macOS Java route; ChoirLauncher uses the enabled profile and child-process-only injection instead.");
 
         if (plan.Entries.Count > 0 && route == GameLaunchRoute.OfficialLauncher)
             blockers.Add("Required Java agents are supported only on the direct-game launch route in this release. Use Apply Profile & Launch or Launch Current Official State.");
